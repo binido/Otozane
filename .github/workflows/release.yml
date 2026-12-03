@@ -1,7 +1,8 @@
 name: Release
 
-# Push a tag vX.Y.Z that matches the workspace version in Cargo.toml.
 on:
+  pull_request:
+    branches: [main]
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
@@ -37,6 +38,7 @@ jobs:
           persist-credentials: false
 
       - name: Check the tag matches Cargo.toml and CHANGELOG.md
+        if: github.ref_type == 'tag'
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
@@ -79,14 +81,17 @@ jobs:
         run: cargo test --release --locked --workspace
 
       - name: Package
+        if: github.ref_type == 'tag'
         run: scripts/package-linux.sh "$VERSION" ${{ matrix.arch }} dist
 
       - uses: actions/upload-artifact@v7
+        if: github.ref_type == 'tag'
         with:
           name: dist-${{ matrix.arch }}
           path: dist/*
 
   build-macos:
+    if: github.ref_type == 'tag'
     name: Build macOS arm64
     runs-on: macos-26
     steps:
@@ -131,6 +136,7 @@ jobs:
           path: dist/*
 
   publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, build-macos]
     runs-on: ubuntu-24.04
     permissions:

@@ -280,18 +280,23 @@ fallbacks for scripts Roboto lacks.
 
 ## Plugin hosting
 
-`otozane-plugins` hosts VST3 effects (Linux bundles,
-`Contents/<arch>-linux/*.so`) through the `vst3` bindings crate.
+`otozane-plugins` hosts VST3 effects through the `vst3` bindings crate:
+Linux `.vst3` bundles (`Contents/<arch>-linux/*.so`, `ModuleEntry`/`ModuleExit`)
+and macOS `.vst3` bundles (`Contents/MacOS/<CFBundleExecutable>` resolved via
+Core Foundation, thin/universal Mach-O host-slice validation before `dlopen`,
+and `bundleEntry`/`bundleExit` with a `CFBundleRef` kept alive until after
+teardown).
 
-- **Scanning** looks in `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` and
-  the `plugin_dirs` setting. Each bundle is loaded by a separate
-  `otozaned --scan BUNDLE` process with a 20 s timeout, so a plugin that crashes
-  or hangs while loading only fails its own entry. Results are cached in
-  `plugins.json` in the config directory; the service scans on first start and
-  on request.
+- **Scanning** looks in `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` on
+  Linux, `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3` on
+  macOS, plus the `plugin_dirs` setting. Identical resolved bundle paths are
+  deduplicated. Each bundle is loaded by a separate `otozaned --scan BUNDLE`
+  process with a 20 s timeout, so a plugin that crashes or hangs while loading
+  only fails its own entry. Results are cached in `plugins.json` in the config
+  directory; the service scans on first start and on request.
 - **Instances run inside `otozaned`.** There is no crash isolation: a plugin
   that crashes during processing stops the service (PipeWire then removes the
-  virtual microphone).
+  virtual microphone on Linux; on macOS the HAL driver outputs silence).
 - A chain entry with `kind = "plugin"` names the plugin (format, bundle path,
   class id). The engine controller asks the service's factory to build it; a
   plugin that fails to load becomes a pass-through slot and the error is shown

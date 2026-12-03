@@ -1,8 +1,25 @@
-//! VST3 hosting on Linux (`.vst3` bundles with `Contents/x86_64-linux/*.so`).
+//! VST3 hosting: Linux `.vst3` bundles with `Contents/<arch>-linux/*.so` and
+//! macOS bundles with a native executable in `Contents/MacOS`.
 //!
 //! Plugins run in-process. A crashing plugin takes down the process that
 //! loaded it; scanning therefore happens in a separate process (see
 //! `otozaned --scan`), but instances in the chain are not isolated.
+
+#[cfg(not(target_os = "macos"))]
+mod linux;
+#[cfg(any(target_os = "macos", test))]
+pub mod macho;
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(not(target_os = "macos"))]
+use linux::Library;
+#[cfg(not(target_os = "macos"))]
+pub use linux::binary_path;
+#[cfg(target_os = "macos")]
+use macos::Library;
+#[cfg(target_os = "macos")]
+pub use macos::binary_path;
 
 use crate::{Instance, PluginControl};
 use otozane_core::config::{PluginFormat, PluginRef};
@@ -73,11 +90,11 @@ fn ok(r: tresult) -> bool {
 // ---------------------------------------------------------------------------
 // Module
 
-/// A loaded `.so` and its plugin factory. Shared by all instances from the
-/// same bundle; unloaded when the last instance is dropped.
+/// A loaded plugin executable and its plugin factory. Shared by all instances
+/// from the same bundle; unloaded when the last instance is dropped.
 pub struct Module {
     factory: Option<ComPtr<IPluginFactory>>,
-    lib: Option<libloading::os::unix::Library>,
+    lib: Option<Library>,
 }
 
 // SAFETY: the factory pointer is a COM object designed for cross-thread use;
@@ -87,19 +104,6 @@ unsafe impl Sync for Module {}
 
 static MODULES: Mutex<Option<HashMap<PathBuf, Weak<Module>>>> = Mutex::new(None);
 
-/// Path of the shared object inside a bundle (or the path itself for a bare `.so`).
-pub fn binary_path(bundle: &Path) -> PathBuf {
-    if bundle.is_file() {
-        return bundle.to_path_buf();
-    }
-    let stem = bundle.file_stem().unwrap_or_default();
-    bundle
-        .join("Contents")
-        .join(format!("{}-linux", std::env::consts::ARCH))
-        .join(stem)
-        .with_extension("so")
-}
-
 impl Module {
     pub fn load(bundle: &Path) -> Result<Arc<Module>, String> {
         let key = bundle.to_path_buf();
@@ -108,39 +112,14 @@ impl Module {
         if let Some(m) = cache.get(&key).and_then(Weak::upgrade) {
             return Ok(m);
         }
-        let so = binary_path(bundle);
-        // SAFETY: loading a plugin runs its initializers. This is the
-        // documented risk of hosting native plugins.
-        let lib = unsafe {
-            libloading::os::unix::Library::open(
-                Some(&so),
-                libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
-            )
-        }
-        .map_err(|e| format!("cannot load {}: {e}", so.display()))?;
-        let raw = lib.into_raw();
-        // SAFETY: `raw` came from dlopen above; rewrapping keeps ownership.
-        let lib = unsafe { libloading::os::unix::Library::from_raw(raw) };
-        unsafe {
-            // The Linux module entry receives the dlopen handle.
-            type Entry = unsafe extern "C" fn(*mut c_void) -> bool;
-            if let Ok(entry) = lib.get::<Entry>(b"ModuleEntry\0")
-                && !entry(raw)
-            {
-                return Err("ModuleEntry failed".into());
-            }
-            type GetFactory = unsafe extern "C" fn() -> *mut IPluginFactory;
-            let get = lib
-                .get::<GetFactory>(b"GetPluginFactory\0")
-                .map_err(|_| "not a VST3 plugin (no GetPluginFactory)".to_string())?;
-            let factory = ComPtr::from_raw(get()).ok_or("GetPluginFactory returned null")?;
-            let module = Arc::new(Module {
-                factory: Some(factory),
-                lib: Some(lib),
-            });
-            cache.insert(key, Arc::downgrade(&module));
-            Ok(module)
-        }
+        let lib = Library::open(bundle)?;
+        let factory = lib.factory()?;
+        let module = Arc::new(Module {
+            factory: Some(factory),
+            lib: Some(lib),
+        });
+        cache.insert(key, Arc::downgrade(&module));
+        Ok(module)
     }
 
     fn factory(&self) -> &ComPtr<IPluginFactory> {
@@ -217,16 +196,9 @@ impl Module {
 
 impl Drop for Module {
     fn drop(&mut self) {
+        // The factory is released before the module exit runs and the code unloads.
         self.factory = None;
-        if let Some(lib) = self.lib.take() {
-            unsafe {
-                type Exit = unsafe extern "C" fn() -> bool;
-                if let Ok(exit) = lib.get::<Exit>(b"ModuleExit\0") {
-                    exit();
-                }
-            }
-            drop(lib);
-        }
+        drop(self.lib.take());
     }
 }
 
@@ -451,17 +423,80 @@ impl IParameterChangesTrait for Changes {
     }
 }
 
+/// Sink parameter queue for output parameter changes reported during `process`.
+struct DiscardQueue;
+
+impl Class for DiscardQueue {
+    type Interfaces = (IParamValueQueue,);
+}
+
+impl IParamValueQueueTrait for DiscardQueue {
+    unsafe fn getParameterId(&self) -> ParamID {
+        0
+    }
+    unsafe fn getPointCount(&self) -> int32 {
+        0
+    }
+    unsafe fn getPoint(
+        &self,
+        _index: int32,
+        _offset: *mut int32,
+        _value: *mut ParamValue,
+    ) -> tresult {
+        kResultFalse
+    }
+    unsafe fn addPoint(&self, _offset: int32, _value: ParamValue, index: *mut int32) -> tresult {
+        if !index.is_null() {
+            unsafe { *index = 0 };
+        }
+        kResultOk
+    }
+}
+
+/// Sink output parameter changes passed in `ProcessData` so plugins that expect
+/// a non-null pointer do not assert or log on the audio thread.
+struct DiscardChanges {
+    queue: ComWrapper<DiscardQueue>,
+}
+
+impl Class for DiscardChanges {
+    type Interfaces = (IParameterChanges,);
+}
+
+impl IParameterChangesTrait for DiscardChanges {
+    unsafe fn getParameterCount(&self) -> int32 {
+        0
+    }
+    unsafe fn getParameterData(&self, _index: int32) -> *mut IParamValueQueue {
+        std::ptr::null_mut()
+    }
+    unsafe fn addParameterData(
+        &self,
+        _id: *const ParamID,
+        index: *mut int32,
+    ) -> *mut IParamValueQueue {
+        if !index.is_null() {
+            unsafe { *index = 0 };
+        }
+        self.queue
+            .as_com_ref::<IParamValueQueue>()
+            .map_or(std::ptr::null_mut(), |r| r.as_ptr())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Instance
 
 /// Objects shared by the audio half and the control half. Torn down when both are dropped.
 struct Inner {
-    component: ComPtr<IComponent>,
+    // Release secondary COM views before the component and controller, and all
+    // plugin objects before the host interfaces and the loaded module.
+    connection: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
     processor: ComPtr<IAudioProcessor>,
     controller: Option<ComPtr<IEditController>>,
+    component: ComPtr<IComponent>,
     /// Controller is a separate object that we initialized and must terminate.
     separate_controller: bool,
-    connection: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
     handler: ComWrapper<Handler>,
     _host: ComWrapper<HostApp>,
     _module: Arc<Module>,
@@ -760,11 +795,15 @@ pub fn instantiate(
                 })
                 .collect(),
         });
+        let out_changes = ComWrapper::new(DiscardChanges {
+            queue: ComWrapper::new(DiscardQueue),
+        });
         let processor = Vst3Processor::new(
             inner.clone(),
             ids.clone(),
             values.clone(),
             changes,
+            out_changes,
             &ins,
             &outs,
             max_block,
@@ -835,6 +874,7 @@ struct Vst3Processor {
     ids: Vec<ParamID>,
     last: Vec<f32>,
     changes: ComWrapper<Changes>,
+    out_changes: ComWrapper<DiscardChanges>,
     ins: Vec<Vec<Vec<f32>>>,
     outs: Vec<Vec<Vec<f32>>>,
     in_ptrs: Vec<Vec<*mut f32>>,
@@ -857,6 +897,7 @@ impl Vst3Processor {
         ids: Vec<ParamID>,
         values: Vec<f32>,
         changes: ComWrapper<Changes>,
+        out_changes: ComWrapper<DiscardChanges>,
         ins: &[usize],
         outs: &[usize],
         max_block: usize,
@@ -891,6 +932,7 @@ impl Vst3Processor {
             ids,
             last: values,
             changes,
+            out_changes,
             ins: ins_b,
             outs: outs_b,
             in_ptrs,
@@ -964,7 +1006,10 @@ impl Processor for Vst3Processor {
                 .changes
                 .as_com_ref::<IParameterChanges>()
                 .map_or(std::ptr::null_mut(), |r| r.as_ptr()),
-            outputParameterChanges: std::ptr::null_mut(),
+            outputParameterChanges: self
+                .out_changes
+                .as_com_ref::<IParameterChanges>()
+                .map_or(std::ptr::null_mut(), |r| r.as_ptr()),
             inputEvents: std::ptr::null_mut(),
             outputEvents: std::ptr::null_mut(),
             processContext: &mut *self.context,
@@ -1009,14 +1054,21 @@ pub fn scan(path: &Path) -> Result<Vec<(PluginRef, String)>, String> {
     m.classes(path)
 }
 
-/// Standard VST3 locations on Linux.
+/// Standard VST3 locations for the user and the system.
 pub fn default_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Some(h) = std::env::var_os("HOME") {
-        v.push(PathBuf::from(h).join(".vst3"));
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute());
+    if cfg!(target_os = "macos") {
+        v.extend(home.map(|h| h.join("Library/Audio/Plug-Ins/VST3")));
+        v.push("/Library/Audio/Plug-Ins/VST3".into());
+    } else {
+        v.extend(home.map(|h| h.join(".vst3")));
+        v.push("/usr/lib/vst3".into());
+        v.push("/usr/local/lib/vst3".into());
     }
-    v.push("/usr/lib/vst3".into());
-    v.push("/usr/local/lib/vst3".into());
     v
 }
 

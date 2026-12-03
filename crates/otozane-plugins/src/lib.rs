@@ -81,8 +81,14 @@ pub fn scan_dirs(
         dirs: dirs.iter().map(|d| d.display().to_string()).collect(),
         ..Default::default()
     };
-    let bundles: std::collections::BTreeSet<_> =
-        dirs.iter().flat_map(|d| vst3::find_bundles(d)).collect();
+    let mut seen_bundles = std::collections::HashSet::new();
+    let bundles: Vec<_> = dirs
+        .iter()
+        .flat_map(|d| vst3::find_bundles(d))
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .filter(|p| seen_bundles.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())))
+        .collect();
     for bundle in bundles {
         if cancelled() {
             return None;
@@ -203,11 +209,23 @@ fn read_scanner_output(
 
 /// Standard plugin directories plus `extra`.
 pub fn search_dirs(extra: &[String]) -> Vec<std::path::PathBuf> {
-    let mut v = vst3::default_dirs();
-    v.extend(jsfx::default_dirs());
-    v.extend(extra.iter().map(std::path::PathBuf::from));
-    v.dedup();
-    v
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for p in vst3::default_dirs()
+        .into_iter()
+        .chain(jsfx::default_dirs())
+        .chain(
+            extra
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(std::path::PathBuf::from),
+        )
+    {
+        if !p.as_os_str().is_empty() && seen.insert(p.clone()) {
+            out.push(p);
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -262,5 +280,26 @@ mod tests {
         assert_eq!(super::decode_state(&super::encode_state(&b)), Some(b));
         assert_eq!(super::decode_state("abc"), None);
         assert_eq!(super::decode_state("zz"), None);
+    }
+
+    #[test]
+    fn search_dirs_skips_empty_and_deduplicates_non_adjacent_entries() {
+        let first = super::vst3::default_dirs()
+            .into_iter()
+            .next()
+            .unwrap()
+            .display()
+            .to_string();
+        let dirs =
+            super::search_dirs(&["".into(), first.clone(), "/tmp/custom-vst3".into(), first]);
+        assert!(dirs.iter().all(|d| !d.as_os_str().is_empty()));
+        assert_eq!(
+            dirs.iter()
+                .filter(|d| d.as_os_str() == "/tmp/custom-vst3")
+                .count(),
+            1
+        );
+        let unique: std::collections::HashSet<_> = dirs.iter().collect();
+        assert_eq!(unique.len(), dirs.len());
     }
 }
