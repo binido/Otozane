@@ -170,8 +170,15 @@ cargo run -p otozane-plugins --example probe -- /usr/lib/vst3/lsp-plugins.vst3 "
 scripts/e2e.sh "" '[{"id":1,"kind":"plugin","params":{"409613204":0.3},"plugin":{"format":"vst3","path":"/usr/lib/vst3/lsp-plugins.vst3","uid":"6473702062316D20202020206A7A357A","name":"Limiter Mono"}}]'
 ```
 
+The same `scan` and `probe` examples work on macOS against native Apple Silicon
+or universal `.vst3` bundles (standard roots `~/Library/Audio/Plug-Ins/VST3`
+and `/Library/Audio/Plug-Ins/VST3`).
+
 `tests/lsp.rs` runs against LSP plugins when `lsp-plugins-vst3` is installed
-and skips otherwise.
+and skips otherwise. On macOS, `tests/vst3_macos.rs` and `otozane-service`'s
+`tests/vst3_scan.rs` compile self-contained Mach-O test bundles with `clang`
+and `lipo` to verify `bundleEntry`/`bundleExit` ordering, architecture
+validation, and `otozaned --scan` crash isolation.
 
 ## Adding an effect
 

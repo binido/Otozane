@@ -25,7 +25,7 @@ Otozane is a Rust desktop application and background service for real-time micro
 | `crates/otozane-core/` | Platform-independent DSP, effects, shared backend helpers, settings and profile types, and the IPC contract. |
 | `crates/otozane-service/` | `otozaned` owns the engine and target backend, handles IPC and plugin discovery, and persists settings and profiles. |
 | `crates/otozane-pipewire/`, `crates/otozane-coreaudio/` | Target-specific device discovery, stream routing, and callback integration. Share device-selection and ring-buffer logic through core. |
-| `crates/otozane-plugins/` | VST3 hosting on Linux and JSFX hosting through ysfx on both platforms. |
+| `crates/otozane-plugins/` | VST3 hosting on Linux and macOS (Apple Silicon) and JSFX hosting through ysfx on both platforms. |
 | `crates/otozane-ui/` | `otozane`, the egui desktop client. Queue IPC on the background client thread and keep device and DSP ownership in the service. |
 | `packaging/`, `scripts/` | Platform packaging, macOS HAL driver source, dependency builders, and validation scripts. `third_party/`, `target/`, and `dist/` hold local build inputs and outputs. |
 
