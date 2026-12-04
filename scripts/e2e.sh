@@ -55,7 +55,8 @@ else
 fi
 
 cd "$OUT"
-export OTOZANE_SOCKET=otozane.sock
+run_dir=$(mktemp -d /tmp/otozane-e2e-run.XXXXXX)
+export OTOZANE_SOCKET="$run_dir/otozane.sock"
 export OTOZANE_NODE_PREFIX="oz_test_$$_"
 sink="${OTOZANE_NODE_PREFIX}sink"
 source="${OTOZANE_NODE_PREFIX}src"
@@ -66,6 +67,7 @@ cleanup() {
     if [[ -n "$pid" ]]; then kill "$pid" 2>/dev/null || true; fi
   done
   wait 2>/dev/null || true
+  rm -rf "$run_dir"
   if (( result != 0 )); then
     for log in svc.log loop.log pipewire.log wireplumber.log; do
       if [[ -f "$log" ]]; then tail -20 "$log" >&2; fi
@@ -90,14 +92,21 @@ pw-loopback --capture-props="media.class=Audio/Sink node.name=$sink audio.positi
   --playback-props="media.class=Audio/Source node.name=$source audio.position=[MONO] node.dont-move=true" >loop.log 2>&1 &
 loopback=$!
 wait_node "$source"
-config=$(mktemp -d "$OUT/config.XXXXXX")
-XDG_CONFIG_HOME="$config" "$BIN" >svc.log 2>&1 &
+XDG_CONFIG_HOME="$run_dir/config" "$BIN" >svc.log 2>&1 &
 service=$!
 wait_node "$mic"
 for ((attempt=0; attempt<50; attempt++)); do
   if [[ -S "$OTOZANE_SOCKET" ]]; then break; fi
+  if ! kill -0 "$service" 2>/dev/null; then
+    echo "otozaned exited before creating $OTOZANE_SOCKET" >&2
+    exit 1
+  fi
   sleep 0.1
 done
+if [[ ! -S "$OTOZANE_SOCKET" ]]; then
+  echo "otozaned did not create $OTOZANE_SOCKET" >&2
+  exit 1
+fi
 ipc "{\"cmd\":\"set_input\",\"device\":\"$source\"}"
 if [[ -n "$chain" ]]; then ipc "{\"cmd\":\"set_chain\",\"chain\":$chain}"; fi
 

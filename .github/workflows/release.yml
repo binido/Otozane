@@ -71,9 +71,6 @@ jobs:
       - name: Fetch ysfx
         run: scripts/fetch-ysfx.sh
 
-      - name: Build native VST3 fixtures
-        run: scripts/build-test-vst3.sh
-
       - name: Check formatting
         if: matrix.arch == 'x86_64'
         run: cargo fmt --all -- --check
@@ -89,6 +86,22 @@ jobs:
         run: |
           cargo build --release --locked
           if ldd target/release/otozaned | grep -q rnnoise; then echo "RNNoise linked dynamically"; exit 1; fi
+
+      # Package and upload release artifacts before building third-party test fixtures.
+      - name: Package
+        if: github.ref_type == 'tag'
+        env:
+          RNNOISE_LICENSE: third_party/rnnoise/RNNoise-COPYING
+        run: scripts/package-linux.sh "$VERSION" ${{ matrix.arch }} dist
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: github.ref_type == 'tag'
+        with:
+          name: dist-${{ matrix.arch }}
+          path: dist/*
+
+      - name: Build native VST3 fixtures
+        run: scripts/build-test-vst3.sh
 
       - name: Test
         env:
@@ -107,18 +120,6 @@ jobs:
           name: pipewire-logs-${{ matrix.arch }}
           path: ${{ runner.temp }}/otozane-pipewire/*.log
           if-no-files-found: ignore
-
-      - name: Package
-        if: github.ref_type == 'tag'
-        env:
-          RNNOISE_LICENSE: third_party/rnnoise/RNNoise-COPYING
-        run: scripts/package-linux.sh "$VERSION" ${{ matrix.arch }} dist
-
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.ref_type == 'tag'
-        with:
-          name: dist-${{ matrix.arch }}
-          path: dist/*
 
   build-macos:
     name: Build macOS arm64
@@ -151,9 +152,6 @@ jobs:
       - name: Build the audio driver
         run: scripts/build-driver.sh third_party/driver
 
-      - name: Build native VST3 fixtures
-        run: scripts/build-test-vst3.sh
-
       - name: Lint
         run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
 
@@ -162,11 +160,7 @@ jobs:
           cargo build --release --locked
           if otool -L target/release/otozaned | grep -q rnnoise; then echo "RNNoise linked dynamically"; exit 1; fi
 
-      - name: Test
-        env:
-          OTOZANE_REQUIRE_TEST_FIXTURES: "1"
-        run: cargo test --release --locked --workspace
-
+      # Package and upload release artifacts before building third-party test fixtures.
       - name: Package
         if: github.ref_type == 'tag'
         run: scripts/package-macos.sh "$VERSION" dist
@@ -176,6 +170,14 @@ jobs:
         with:
           name: dist-macos-arm64
           path: dist/*
+
+      - name: Build native VST3 fixtures
+        run: scripts/build-test-vst3.sh
+
+      - name: Test
+        env:
+          OTOZANE_REQUIRE_TEST_FIXTURES: "1"
+        run: cargo test --release --locked --workspace
 
   pr-checks:
     if: always() && github.event_name == 'pull_request'
