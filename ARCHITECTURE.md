@@ -280,18 +280,23 @@ fallbacks for scripts Roboto lacks.
 
 ## Plugin hosting
 
-`otozane-plugins` hosts VST3 effects (Linux bundles,
-`Contents/<arch>-linux/*.so`) through the `vst3` bindings crate.
+`otozane-plugins` hosts VST3 effects through the `vst3` bindings crate:
+Linux `.vst3` bundles (`Contents/<arch>-linux/*.so`, `ModuleEntry`/`ModuleExit`)
+and macOS `.vst3` bundles (`Contents/MacOS/<CFBundleExecutable>` resolved via
+Core Foundation, thin/universal Mach-O host-slice validation before `dlopen`,
+and `bundleEntry`/`bundleExit` with a `CFBundleRef` kept alive until after
+teardown).
 
-- **Scanning** looks in `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` and
-  the `plugin_dirs` setting. Each bundle is loaded by a separate
-  `otozaned --scan BUNDLE` process with a 20 s timeout, so a plugin that crashes
-  or hangs while loading only fails its own entry. Results are cached in
-  `plugins.json` in the config directory; the service scans on first start and
-  on request.
+- **Scanning** looks in `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` on
+  Linux, `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3` on
+  macOS, plus the `plugin_dirs` setting. Identical resolved bundle paths are
+  deduplicated. Each bundle is loaded by a separate `otozaned --scan BUNDLE`
+  process with a 20 s timeout, so a plugin that crashes or hangs while loading
+  only fails its own entry. Results are cached in `plugins.json` in the config
+  directory; the service scans on first start and on request.
 - **Instances run inside `otozaned`.** There is no crash isolation: a plugin
   that crashes during processing stops the service (PipeWire then removes the
-  virtual microphone).
+  virtual microphone on Linux; on macOS the HAL driver outputs silence).
 - A chain entry with `kind = "plugin"` names the plugin (format, bundle path,
   class id). The engine controller asks the service's factory to build it; a
   plugin that fails to load becomes a pass-through slot and the error is shown
@@ -306,7 +311,9 @@ fallbacks for scripts Roboto lacks.
   preallocated host objects (no allocation on the audio thread from our side;
   what the plugin does inside `process` is up to the plugin). Hidden,
   read-only and bypass parameters are not exposed; bypass uses the chain's
-  crossfade.
+  crossfade. Plugin output changes use separate preallocated queues scoped to
+  each block, with room for 64 parameter IDs and 64 points per queue. The host
+  rejects additional IDs and points and discards output values after the block.
 - **State** (component + controller) is stored hex-encoded in the profile and
   refreshed whenever the profile is saved.
 - **Latency** is read when the plugin is activated (capped at one second).

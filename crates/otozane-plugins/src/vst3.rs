@@ -1,13 +1,31 @@
-//! VST3 hosting on Linux (`.vst3` bundles with `Contents/x86_64-linux/*.so`).
+//! VST3 hosting: Linux `.vst3` bundles with `Contents/<arch>-linux/*.so` and
+//! macOS bundles with a native executable in `Contents/MacOS`.
 //!
 //! Plugins run in-process. A crashing plugin takes down the process that
 //! loaded it; scanning therefore happens in a separate process (see
 //! `otozaned --scan`), but instances in the chain are not isolated.
 
+#[cfg(not(target_os = "macos"))]
+mod linux;
+#[cfg(any(target_os = "macos", test))]
+pub mod macho;
+#[cfg(target_os = "macos")]
+mod macos;
+
+#[cfg(not(target_os = "macos"))]
+use linux::Library;
+#[cfg(not(target_os = "macos"))]
+pub use linux::binary_path;
+#[cfg(target_os = "macos")]
+use macos::Library;
+#[cfg(target_os = "macos")]
+pub use macos::binary_path;
+
 use crate::{Instance, PluginControl};
 use otozane_core::config::{PluginFormat, PluginRef};
 use otozane_core::effects::Processor;
 use otozane_core::param::ParamDesc;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
@@ -73,11 +91,11 @@ fn ok(r: tresult) -> bool {
 // ---------------------------------------------------------------------------
 // Module
 
-/// A loaded `.so` and its plugin factory. Shared by all instances from the
-/// same bundle; unloaded when the last instance is dropped.
+/// A loaded plugin executable and its plugin factory. Shared by all instances
+/// from the same bundle; unloaded when the last instance is dropped.
 pub struct Module {
     factory: Option<ComPtr<IPluginFactory>>,
-    lib: Option<libloading::os::unix::Library>,
+    lib: Option<Library>,
 }
 
 // SAFETY: the factory pointer is a COM object designed for cross-thread use;
@@ -87,19 +105,6 @@ unsafe impl Sync for Module {}
 
 static MODULES: Mutex<Option<HashMap<PathBuf, Weak<Module>>>> = Mutex::new(None);
 
-/// Path of the shared object inside a bundle (or the path itself for a bare `.so`).
-pub fn binary_path(bundle: &Path) -> PathBuf {
-    if bundle.is_file() {
-        return bundle.to_path_buf();
-    }
-    let stem = bundle.file_stem().unwrap_or_default();
-    bundle
-        .join("Contents")
-        .join(format!("{}-linux", std::env::consts::ARCH))
-        .join(stem)
-        .with_extension("so")
-}
-
 impl Module {
     pub fn load(bundle: &Path) -> Result<Arc<Module>, String> {
         let key = bundle.to_path_buf();
@@ -108,39 +113,14 @@ impl Module {
         if let Some(m) = cache.get(&key).and_then(Weak::upgrade) {
             return Ok(m);
         }
-        let so = binary_path(bundle);
-        // SAFETY: loading a plugin runs its initializers. This is the
-        // documented risk of hosting native plugins.
-        let lib = unsafe {
-            libloading::os::unix::Library::open(
-                Some(&so),
-                libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
-            )
-        }
-        .map_err(|e| format!("cannot load {}: {e}", so.display()))?;
-        let raw = lib.into_raw();
-        // SAFETY: `raw` came from dlopen above; rewrapping keeps ownership.
-        let lib = unsafe { libloading::os::unix::Library::from_raw(raw) };
-        unsafe {
-            // The Linux module entry receives the dlopen handle.
-            type Entry = unsafe extern "C" fn(*mut c_void) -> bool;
-            if let Ok(entry) = lib.get::<Entry>(b"ModuleEntry\0")
-                && !entry(raw)
-            {
-                return Err("ModuleEntry failed".into());
-            }
-            type GetFactory = unsafe extern "C" fn() -> *mut IPluginFactory;
-            let get = lib
-                .get::<GetFactory>(b"GetPluginFactory\0")
-                .map_err(|_| "not a VST3 plugin (no GetPluginFactory)".to_string())?;
-            let factory = ComPtr::from_raw(get()).ok_or("GetPluginFactory returned null")?;
-            let module = Arc::new(Module {
-                factory: Some(factory),
-                lib: Some(lib),
-            });
-            cache.insert(key, Arc::downgrade(&module));
-            Ok(module)
-        }
+        let lib = Library::open(bundle)?;
+        let factory = lib.factory()?;
+        let module = Arc::new(Module {
+            factory: Some(factory),
+            lib: Some(lib),
+        });
+        cache.insert(key, Arc::downgrade(&module));
+        Ok(module)
     }
 
     fn factory(&self) -> &ComPtr<IPluginFactory> {
@@ -217,16 +197,9 @@ impl Module {
 
 impl Drop for Module {
     fn drop(&mut self) {
+        // The factory is released before the module exit runs and the code unloads.
         self.factory = None;
-        if let Some(lib) = self.lib.take() {
-            unsafe {
-                type Exit = unsafe extern "C" fn() -> bool;
-                if let Ok(exit) = lib.get::<Exit>(b"ModuleExit\0") {
-                    exit();
-                }
-            }
-            drop(lib);
-        }
+        drop(self.lib.take());
     }
 }
 
@@ -451,17 +424,149 @@ impl IParameterChangesTrait for Changes {
     }
 }
 
+const MAX_OUTPUT_PARAMETER_QUEUES: usize = 64;
+const MAX_OUTPUT_PARAMETER_POINTS: usize = 64;
+
+struct OutputQueue {
+    id: Cell<ParamID>,
+    points: RefCell<Vec<(int32, ParamValue)>>,
+}
+
+impl Class for OutputQueue {
+    type Interfaces = (IParamValueQueue,);
+}
+
+impl IParamValueQueueTrait for OutputQueue {
+    unsafe fn getParameterId(&self) -> ParamID {
+        self.id.get()
+    }
+    unsafe fn getPointCount(&self) -> int32 {
+        self.points.borrow().len() as int32
+    }
+    unsafe fn getPoint(&self, index: int32, offset: *mut int32, value: *mut ParamValue) -> tresult {
+        let points = self.points.borrow();
+        let Some(&(sample, normalized)) = points.get(index as usize) else {
+            return kResultFalse;
+        };
+        unsafe {
+            *offset = sample;
+            *value = normalized;
+        }
+        kResultOk
+    }
+    unsafe fn addPoint(&self, offset: int32, value: ParamValue, index: *mut int32) -> tresult {
+        let mut points = self.points.borrow_mut();
+        let slot = match points.binary_search_by_key(&offset, |&(sample, _)| sample) {
+            Ok(slot) => {
+                points[slot].1 = value;
+                slot
+            }
+            Err(slot) if points.len() < MAX_OUTPUT_PARAMETER_POINTS => {
+                points.insert(slot, (offset, value));
+                slot
+            }
+            Err(_) => {
+                if !index.is_null() {
+                    unsafe { *index = -1 };
+                }
+                return kOutOfMemory;
+            }
+        };
+        if !index.is_null() {
+            unsafe { *index = slot as int32 };
+        }
+        kResultOk
+    }
+}
+
+/// Preallocated output changes scoped to a single process call.
+struct OutputChanges {
+    count: Cell<usize>,
+    queues: Vec<ComWrapper<OutputQueue>>,
+}
+
+impl OutputChanges {
+    fn new() -> Self {
+        Self {
+            count: Cell::new(0),
+            queues: (0..MAX_OUTPUT_PARAMETER_QUEUES)
+                .map(|_| {
+                    ComWrapper::new(OutputQueue {
+                        id: Cell::new(0),
+                        points: RefCell::new(Vec::with_capacity(MAX_OUTPUT_PARAMETER_POINTS)),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    fn begin_block(&self) {
+        self.count.set(0);
+    }
+}
+
+impl Class for OutputChanges {
+    type Interfaces = (IParameterChanges,);
+}
+
+impl IParameterChangesTrait for OutputChanges {
+    unsafe fn getParameterCount(&self) -> int32 {
+        self.count.get() as int32
+    }
+    unsafe fn getParameterData(&self, index: int32) -> *mut IParamValueQueue {
+        if index as usize >= self.count.get() {
+            return std::ptr::null_mut();
+        }
+        self.queues[index as usize]
+            .as_com_ref::<IParamValueQueue>()
+            .map_or(std::ptr::null_mut(), |r| r.as_ptr())
+    }
+    unsafe fn addParameterData(
+        &self,
+        id: *const ParamID,
+        index: *mut int32,
+    ) -> *mut IParamValueQueue {
+        if !index.is_null() {
+            unsafe { *index = -1 };
+        }
+        let Some(&id) = (unsafe { id.as_ref() }) else {
+            return std::ptr::null_mut();
+        };
+        let count = self.count.get();
+        let slot = match self.queues[..count]
+            .iter()
+            .position(|queue| queue.id.get() == id)
+        {
+            Some(slot) => slot,
+            None if count < self.queues.len() => {
+                let queue = &self.queues[count];
+                queue.id.set(id);
+                queue.points.borrow_mut().clear();
+                self.count.set(count + 1);
+                count
+            }
+            None => return std::ptr::null_mut(),
+        };
+        if !index.is_null() {
+            unsafe { *index = slot as int32 };
+        }
+        unsafe { self.getParameterData(slot as int32) }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Instance
 
 /// Objects shared by the audio half and the control half. Torn down when both are dropped.
 struct Inner {
-    component: ComPtr<IComponent>,
+    // Release secondary COM views before the component and controller, and all
+    // plugin objects before the host interfaces and the loaded module.
+    connection: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
     processor: ComPtr<IAudioProcessor>,
     controller: Option<ComPtr<IEditController>>,
+    component: ComPtr<IComponent>,
     /// Controller is a separate object that we initialized and must terminate.
     separate_controller: bool,
-    connection: Option<(ComPtr<IConnectionPoint>, ComPtr<IConnectionPoint>)>,
     handler: ComWrapper<Handler>,
     _host: ComWrapper<HostApp>,
     _module: Arc<Module>,
@@ -835,6 +940,7 @@ struct Vst3Processor {
     ids: Vec<ParamID>,
     last: Vec<f32>,
     changes: ComWrapper<Changes>,
+    out_changes: ComWrapper<OutputChanges>,
     ins: Vec<Vec<Vec<f32>>>,
     outs: Vec<Vec<Vec<f32>>>,
     in_ptrs: Vec<Vec<*mut f32>>,
@@ -848,6 +954,7 @@ struct Vst3Processor {
 // SAFETY: the raw pointers point into buffers owned by this struct, which are
 // never reallocated after construction; the struct is moved to the audio
 // thread as a whole and only used there.
+// The plugin borrows output parameter queues on that thread during process.
 unsafe impl Send for Vst3Processor {}
 
 impl Vst3Processor {
@@ -891,6 +998,7 @@ impl Vst3Processor {
             ids,
             last: values,
             changes,
+            out_changes: ComWrapper::new(OutputChanges::new()),
             ins: ins_b,
             outs: outs_b,
             in_ptrs,
@@ -935,6 +1043,7 @@ impl Processor for Vst3Processor {
             }
         }
         self.changes.count.store(count as i32, Ordering::Relaxed);
+        self.out_changes.begin_block();
 
         // Main input: adapt our channel count to the plugin's.
         if let Some(main) = self.ins.first_mut() {
@@ -964,7 +1073,10 @@ impl Processor for Vst3Processor {
                 .changes
                 .as_com_ref::<IParameterChanges>()
                 .map_or(std::ptr::null_mut(), |r| r.as_ptr()),
-            outputParameterChanges: std::ptr::null_mut(),
+            outputParameterChanges: self
+                .out_changes
+                .as_com_ref::<IParameterChanges>()
+                .map_or(std::ptr::null_mut(), |r| r.as_ptr()),
             inputEvents: std::ptr::null_mut(),
             outputEvents: std::ptr::null_mut(),
             processContext: &mut *self.context,
@@ -1009,14 +1121,21 @@ pub fn scan(path: &Path) -> Result<Vec<(PluginRef, String)>, String> {
     m.classes(path)
 }
 
-/// Standard VST3 locations on Linux.
+/// Standard VST3 locations for the user and the system.
 pub fn default_dirs() -> Vec<PathBuf> {
     let mut v = Vec::new();
-    if let Some(h) = std::env::var_os("HOME") {
-        v.push(PathBuf::from(h).join(".vst3"));
+    let home = std::env::var_os("HOME")
+        .filter(|h| !h.is_empty())
+        .map(PathBuf::from)
+        .filter(|h| h.is_absolute());
+    if cfg!(target_os = "macos") {
+        v.extend(home.map(|h| h.join("Library/Audio/Plug-Ins/VST3")));
+        v.push("/Library/Audio/Plug-Ins/VST3".into());
+    } else {
+        v.extend(home.map(|h| h.join(".vst3")));
+        v.push("/usr/lib/vst3".into());
+        v.push("/usr/local/lib/vst3".into());
     }
-    v.push("/usr/lib/vst3".into());
-    v.push("/usr/local/lib/vst3".into());
     v
 }
 
@@ -1048,6 +1167,7 @@ pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vst3::ComRef;
     use vst3::Steinberg::{IBStreamTrait, kInvalidArgument, kOutOfMemory, kResultOk};
 
     #[test]
@@ -1064,6 +1184,76 @@ mod tests {
                 s.write(b"x".as_ptr() as *mut c_void, 1, &mut n),
                 kOutOfMemory
             );
+        }
+    }
+
+    #[test]
+    fn output_parameter_changes_keep_each_queue_and_its_points_for_one_block() {
+        let changes = ComWrapper::new(OutputChanges::new());
+        let list = changes.as_com_ref::<IParameterChanges>().unwrap();
+        let mut index = -1;
+        unsafe {
+            let first_ptr = list.addParameterData(&42, &mut index);
+            assert_eq!(index, 0);
+            let first = ComRef::from_raw(first_ptr).unwrap();
+            let second_ptr = list.addParameterData(&17, &mut index);
+            assert_eq!(index, 1);
+            let second = ComRef::from_raw(second_ptr).unwrap();
+            assert_eq!(list.addParameterData(&42, &mut index), first_ptr);
+            assert_eq!(index, 0);
+            assert_eq!(list.getParameterCount(), 2);
+            assert_eq!(list.getParameterData(0), first_ptr);
+            assert_eq!(list.getParameterData(1), second_ptr);
+            assert_eq!(first.getParameterId(), 42);
+            assert_eq!(second.getParameterId(), 17);
+
+            assert_eq!(first.addPoint(7, 0.5, &mut index), kResultOk);
+            assert_eq!(first.addPoint(3, 0.25, &mut index), kResultOk);
+            assert_eq!(index, 0);
+            assert_eq!(first.addPoint(7, 0.75, &mut index), kResultOk);
+            assert_eq!(index, 1);
+            assert_eq!(first.getPointCount(), 2);
+            for (i, expected) in [(0, (3, 0.25)), (1, (7, 0.75))] {
+                let mut offset = -1;
+                let mut value = 0.0;
+                assert_eq!(first.getPoint(i, &mut offset, &mut value), kResultOk);
+                assert_eq!((offset, value), expected);
+            }
+            assert_eq!(second.getPointCount(), 0);
+
+            changes.begin_block();
+            assert_eq!(list.getParameterCount(), 0);
+            assert!(list.getParameterData(0).is_null());
+            let reused = ComRef::from_raw(list.addParameterData(&23, &mut index)).unwrap();
+            assert_eq!(reused.getParameterId(), 23);
+            assert_eq!(reused.getPointCount(), 0);
+        }
+    }
+
+    #[test]
+    fn output_parameter_changes_report_capacity_exhaustion() {
+        let changes = OutputChanges::new();
+        let mut index = -1;
+        unsafe {
+            for id in 0..MAX_OUTPUT_PARAMETER_QUEUES as ParamID {
+                assert!(!changes.addParameterData(&id, &mut index).is_null());
+            }
+            assert!(
+                changes
+                    .addParameterData(&(MAX_OUTPUT_PARAMETER_QUEUES as ParamID), &mut index)
+                    .is_null()
+            );
+            assert_eq!(index, -1);
+            let queue = ComRef::from_raw(changes.addParameterData(&0, &mut index)).unwrap();
+            for offset in 0..MAX_OUTPUT_PARAMETER_POINTS as int32 {
+                assert_eq!(queue.addPoint(offset, 0.5, &mut index), kResultOk);
+            }
+            assert_eq!(
+                queue.addPoint(MAX_OUTPUT_PARAMETER_POINTS as int32, 0.25, &mut index),
+                kOutOfMemory
+            );
+            assert_eq!(index, -1);
+            assert_eq!(queue.getPointCount(), MAX_OUTPUT_PARAMETER_POINTS as int32);
         }
     }
 }

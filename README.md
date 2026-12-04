@@ -65,7 +65,7 @@ Scope:
 | Listen to myself | **Overview → Input** plays the processed microphone, as apps hear it, to the system default output. Appears in the system mixer as `Otozane Monitor` for volume control. Not remembered: the service always starts with it off. Use headphones, speakers feed back into the microphone. |
 | Voice preset | Gain, RNNoise with voice detection, gate, compressor, limiter. Default for new setups; **Profiles → Presets** creates it as a new profile. |
 | Profiles | Create, rename, delete, switch, export to and import from `.toml`. The active profile is saved automatically. |
-| VST3 plugins | Linux builds, for example `lsp-plugins-vst3`. Plugin browser with search, parameters, state stored in profiles. |
+| VST3 plugins | Native Linux and macOS (Apple Silicon) `.vst3` bundles (for example `lsp-plugins-vst3` on Linux, or arm64/universal bundles in `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3` on macOS). Plugin browser with search, parameters, state stored in profiles. |
 | JSFX plugins | Scripts from `~/.config/REAPER/Effects` (macOS: `~/Library/Application Support/REAPER/Effects`) and the plugin directories, run through ysfx. Sliders as parameters, state stored in profiles. No graphics (`@gfx`) or MIDI. |
 | Desktop app | egui. Light, dark and system themes, level meters, diagnostics. |
 | Tray | StatusNotifierItem. Shows the service state, switches the mode, shows or hides the window, quits the app. Requires a tray host such as Waybar, KDE or Noctalia. |
@@ -231,7 +231,9 @@ Differences from Linux:
 - The window uses the system frame. A microphone icon in the menu bar shows the
   service state, switches **On / No effects / Muted**, shows the window and quits.
   By default, closing the window hides it. The menu bar icon or the Dock icon brings it back.
-- Not available: VST3 plugins.
+- VST3 plugins load native Apple Silicon or universal bundles from
+  `~/Library/Audio/Plug-Ins/VST3`, `/Library/Audio/Plug-Ins/VST3` and any
+  configured `plugin_dirs`. Intel-only bundles are rejected with a diagnostic.
 
 ### Start with the session
 
