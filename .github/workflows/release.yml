@@ -75,7 +75,7 @@ jobs:
         if: matrix.arch == 'x86_64'
         run: cargo fmt --all -- --check
 
-      - name: Test the audio verifier
+      - name: Test helper scripts
         if: matrix.arch == 'x86_64'
         run: python3 -B -m unittest discover -s scripts/tests
 
@@ -198,6 +198,10 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, build-macos]
     runs-on: ubuntu-24.04
+    # Serialize publish runs per tag so concurrent reruns cannot race on the same draft.
+    concurrency:
+      group: release-publish-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
@@ -216,16 +220,17 @@ jobs:
 
       - name: Generate PKGBUILD and checksums
         run: |
-          version="${GITHUB_REF_NAME#v}"
-          sha() { sha256sum "dist/otozane-v$version-linux-$1.tar.gz" | cut -d' ' -f1; }
-          sed -e "s/@VERSION@/$version/" -e "s/@X86_64_SHA256@/$(sha x86_64)/" -e "s/@AARCH64_SHA256@/$(sha aarch64)/" \
-            packaging/linux/PKGBUILD.in > dist/PKGBUILD
-          (cd dist && sha256sum * > SHA256SUMS)
-          cat dist/SHA256SUMS
+          python3 scripts/publish-release.py prepare \
+            --tag "$GITHUB_REF_NAME" \
+            --dist dist \
+            --pkgbuild-template packaging/linux/PKGBUILD.in
 
-      - name: Publish the GitHub release
+      - name: Stage, verify, and publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" --verify-tag --notes-file notes.md dist/* ||
-            gh release upload "$GITHUB_REF_NAME" --clobber dist/*
+          python3 scripts/publish-release.py publish \
+            --repo "$GITHUB_REPOSITORY" \
+            --tag "$GITHUB_REF_NAME" \
+            --dist dist \
+            --notes-file notes.md
