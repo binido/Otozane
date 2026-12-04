@@ -280,6 +280,10 @@ fallbacks for scripts Roboto lacks.
 
 ## Plugin hosting
 
+The [1.0 plugin host contract](docs/plugin-host-contract.md) specifies how
+formats integrate with discovery, the engine, and profiles. Its matrix
+records qualification evidence for each target.
+
 `otozane-plugins` hosts VST3 effects through the `vst3` bindings crate:
 Linux `.vst3` bundles (`Contents/<arch>-linux/*.so`, `ModuleEntry`/`ModuleExit`)
 and macOS `.vst3` bundles (`Contents/MacOS/<CFBundleExecutable>` resolved via
