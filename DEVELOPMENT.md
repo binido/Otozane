@@ -125,7 +125,8 @@ need a real machine before the update can be called working:
 | Script | Purpose |
 |--------|---------|
 | `scripts/e2e.sh [input.wav] [chain-json]` | End-to-end audio check. Creates a temporary test source with `pw-loopback`, starts `otozaned` with an isolated config, sets the chain, plays a file into the test source and records **Otozane Microphone** with `pw-record`, then prints peak/RMS per 100 ms. Does not touch real devices. |
-| `scripts/e2e-macos.sh` | macOS end-to-end check. Starts `otozaned` with an isolated config, records **Otozane Microphone** with `ffmpeg` with effects off (expects microphone room noise) and muted (expects digital silence). Uses the real microphone, `INPUT=<device UID>` picks one. |
+| `scripts/e2e.sh --headless` | Starts a disposable PipeWire and WirePlumber session with D-Bus. Checks gain, digital mute, and recovery in one continuous synthetic recording and round-trips 0.6.1 profiles with unavailable effects. Use `--verify` to run in the current PipeWire session. Requires Python 3.11 or newer. |
+| `scripts/e2e-macos.sh` | macOS end-to-end check. Records **Otozane Microphone** continuously with effects off, across mute and recovery. Uses the real microphone, `INPUT=<device UID>` picks one. |
 | `scripts/build-driver.sh [OUT_DIR]` | Builds the Otozane Microphone audio driver (`Otozane.driver`) from `packaging/macos/driver` with the pinned libASPL release (default `third_party/driver`). |
 | `scripts/build-rnnoise.sh [OUT_DIR]` | Builds static RNNoise 0.2 (default `third_party/rnnoise`), for systems without a package. |
 | `scripts/package-macos.sh VERSION OUT_DIR` | Builds `Otozane.app` from `target/release` (`TARGET_DIR` overrides), signs it ad-hoc and packs `otozane-vVERSION-macos-arm64.dmg`. |
@@ -135,6 +136,7 @@ need a real machine before the update can be called working:
 | `scripts/screenshot.sh OUT.png [page] [dark\|light]` | Renders the UI and saves a screenshot (uses `OTOZANE_SCREENSHOT`, `OTOZANE_PAGE`, `OTOZANE_THEME`; `OTOZANE_SCREENSHOT_SIZE=720x480` sets the window size). |
 | `scripts/icons.py` | Regenerates the Lucide font subset and `src/icons.rs`. |
 | `scripts/fetch-ysfx.sh [OUT_DIR]` | Fetches the pinned ysfx commit with its submodules (default `third_party/ysfx`) and applies the tracked source-budget patch. `otozane-plugins/build.rs` applies the same patch idempotently and builds with CMake; without the sources JSFX plugins fail to load with "built without JSFX support". |
+| `scripts/build-test-vst3.sh` | Builds the pinned ISC-licensed DPF Parameters and Latency examples as native VST3 fixtures under `third_party/dpf-test/bin`. |
 | `scripts/build-hush.sh [OUT_DIR]` | Builds `libweya_nc.so` from the pinned Hush commit and copies it with the model and licences (default `third_party/hush`). `OTOZANE_HUSH_DIR` points the service at another directory. |
 
 Example checks used during development:
@@ -158,6 +160,24 @@ python3 scripts/ipc.py '{"cmd":"set_param","id":2,"key":"gain","value":3}'
 
 Note: when EasyEffects processes all inputs/outputs, test streams must opt out
 of being moved (`node.dont-move = true`), which the scripts do.
+
+## PR checks and hardware qualification
+
+Use the [pinned CI toolchain](rust-toolchain.toml) with the Rustup shims first on
+`PATH`. Provision RNNoise, Hush, ysfx, and the native VST3 fixtures before
+running `OTOZANE_REQUIRE_TEST_FIXTURES=1 cargo test --release --locked --workspace`.
+The flag makes missing Hush, ysfx, or DPF fixtures fail the corresponding
+checks. The separate Linux LSP test needs `lsp-plugins.vst3` at
+`/usr/lib/vst3/lsp-plugins.vst3`.
+
+The [PR workflow](.github/workflows/release.yml) builds and tests Linux x86_64,
+Linux aarch64, and macOS arm64. Its `PR checks` job requires every platform
+result to succeed. Linux runs the headless PipeWire smoke check. For macOS
+routing work, exercise the installed HAL driver, input permissions, and a real
+recording. Check device reconnect and record across stop-on-close when the
+change affects those transitions. Record the build or package checksum, OS,
+device, app, observed signal or error, and any pending checks on the relevant
+qualification issue. See the [1.0 release matrix](PLAN.md#roadmap-to-100).
 
 ## Plugins
 
