@@ -938,6 +938,54 @@ mod tests {
     }
 
     #[test]
+    fn retired_processors_are_dropped_by_the_controller() {
+        use crate::config::{PluginFormat, PluginRef};
+        use std::sync::atomic::AtomicBool;
+
+        struct TracksDrop(Arc<AtomicBool>);
+
+        impl Processor for TracksDrop {
+            fn process(&mut self, _: &mut [&mut [f32]], _: &[f32]) {}
+        }
+
+        impl Drop for TracksDrop {
+            fn drop(&mut self) {
+                self.0.store(true, Ordering::Relaxed);
+            }
+        }
+
+        let dropped = Arc::new(AtomicBool::new(false));
+        let plugin = EffectConfig::new_plugin(
+            1,
+            PluginRef {
+                format: PluginFormat::Jsfx,
+                path: "test.jsfx".into(),
+                uid: String::new(),
+                name: "Test".into(),
+                vendor: String::new(),
+            },
+        );
+        let (mut controller, mut engine) = new(48_000.0, 1);
+        controller
+            .set_chain(&[plugin], &mut |_| {
+                Ok(External {
+                    processor: Box::new(TracksDrop(dropped.clone())),
+                    params: Vec::new(),
+                    values: Vec::new(),
+                })
+            })
+            .unwrap();
+        engine.process_interleaved(&mut [0.0; 64], 1);
+
+        controller.set_chain(&[], &mut no_plugins).unwrap();
+        engine.process_interleaved(&mut [0.0; 64], 1);
+        assert!(!dropped.load(Ordering::Relaxed));
+
+        controller.collect_garbage();
+        assert!(dropped.load(Ordering::Relaxed));
+    }
+
+    #[test]
     fn channel_switch_rebuilds_chain() {
         let (mut ctl, mut eng) = new(48000.0, 1);
         ctl.set_chain(&[gain_cfg(1, 6.0)], &mut no_plugins).unwrap();
