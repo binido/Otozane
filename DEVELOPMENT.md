@@ -138,6 +138,7 @@ need a real machine before the update can be called working:
 | `scripts/fetch-ysfx.sh [OUT_DIR]` | Fetches the pinned ysfx commit with its submodules (default `third_party/ysfx`) and applies the tracked source-budget patch. `otozane-plugins/build.rs` applies the same patch idempotently and builds with CMake; without the sources JSFX plugins fail to load with "built without JSFX support". |
 | `scripts/build-test-vst3.sh` | Builds the pinned ISC-licensed DPF Parameters and Latency examples as native VST3 fixtures under `third_party/dpf-test/bin`. |
 | `scripts/build-hush.sh [OUT_DIR]` | Builds `libweya_nc.so` from the pinned Hush commit and copies it with the model and licences (default `third_party/hush`). `OTOZANE_HUSH_DIR` points the service at another directory. |
+| `scripts/publish-release.py` | Prepares `PKGBUILD` and `SHA256SUMS` (`prepare`), then stages assets in a GitHub draft release, reconciles missing or mismatched draft assets idempotently, verifies every remote asset and checksum, and promotes the draft (`publish`, with `--dry-run` support). |
 
 Example checks used during development:
 
@@ -223,3 +224,25 @@ The UI picks up parameters from the specs.
 2. Set `version` in `Cargo.toml`, build to refresh `Cargo.lock`, commit
    `chore: release X.Y.Z`.
 3. Tag `vX.Y.Z` and push the branch and the tag.
+
+The `publish` job in `.github/workflows/release.yml` runs
+`scripts/publish-release.py prepare` to validate the seven built platform
+packages (Linux `x86_64` and `aarch64` `.tar.gz`/`.deb`/`.rpm`, plus macOS
+`arm64` `.dmg`) and generate `PKGBUILD` and `SHA256SUMS`, then runs
+`scripts/publish-release.py publish` to stage all nine assets in a draft
+release, skip already-verified assets on rerun, replace missing or mismatched
+draft assets, verify every remote asset against `SHA256SUMS`, and promote the
+draft. Rerunning against an already-published tag verifies the published assets
+without modifying or clobbering them.
+
+To validate the release publisher locally without touching GitHub, run the
+disposable mocked-`gh` test suite:
+
+```sh
+python3 -B -m unittest discover -s scripts/tests -v
+```
+
+This covers fresh draft staging and promotion, missing local/remote assets,
+mismatched local/remote checksums, interrupted uploads with resume, stray or
+corrupt draft assets, non-destructive reruns on already-published releases, and
+`--dry-run` mode.
