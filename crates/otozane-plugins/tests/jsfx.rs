@@ -1,15 +1,28 @@
 //! Checks JSFX hosting against tests/gain.jsfx. Skipped without third_party/ysfx.
+use otozane_core::config::PluginRef;
 use otozane_plugins::{instantiate, jsfx};
 use std::path::Path;
+
+fn scan_fixture(script: &Path) -> Option<(PluginRef, String)> {
+    match jsfx::scan(script) {
+        Ok(fixture) => Some(fixture),
+        Err(error)
+            if !cfg!(ysfx) && std::env::var_os("OTOZANE_REQUIRE_TEST_FIXTURES").is_none() =>
+        {
+            eprintln!("skipped: {error}");
+            None
+        }
+        Err(error) => panic!("{}: {error}", script.display()),
+    }
+}
 
 #[test]
 fn jsfx_gain_changes_the_signal_and_restores_state() {
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
     let script = dir.join("gain.jsfx");
     assert!(jsfx::find_scripts(&dir).contains(&script));
-    let (plugin, category) = match jsfx::scan(&script) {
-        Err(e) if e.contains("without JSFX") => return eprintln!("skipped: {e}"),
-        r => r.unwrap(),
+    let Some((plugin, category)) = scan_fixture(&script) else {
+        return;
     };
     assert_eq!(
         (plugin.name.as_str(), category.as_str()),
@@ -42,9 +55,8 @@ fn jsfx_gain_changes_the_signal_and_restores_state() {
 #[test]
 fn jsfx_sparse_sliders_num_ch_and_step_rounding() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/sparse.jsfx");
-    let plugin = match jsfx::scan(&script) {
-        Err(e) if e.contains("without JSFX") => return eprintln!("skipped: {e}"),
-        r => r.unwrap().0,
+    let Some((plugin, _)) = scan_fixture(&script) else {
+        return;
     };
     let mut inst = instantiate(&plugin, None, 48000.0, 2, 1024).unwrap();
     // 0..10 in steps of 6 must not round up to 12.
@@ -76,9 +88,8 @@ fn jsfx_oversized_import_is_rejected_on_load() {
         .unwrap();
     let entry = dir.join("entry.jsfx");
     std::fs::write(&entry, "desc:Import\nimport big.jsfx\n@init\n").unwrap();
-    let plugin = match jsfx::scan(&entry) {
-        Err(e) if e.contains("without JSFX") => return eprintln!("skipped: {e}"),
-        r => r.unwrap().0,
+    let Some((plugin, _)) = scan_fixture(&entry) else {
+        return;
     };
 
     let Err(err) = instantiate(&plugin, None, 48000.0, 1, 1024) else {
@@ -91,9 +102,8 @@ fn jsfx_oversized_import_is_rejected_on_load() {
 #[test]
 fn jsfx_imports_compile_and_run() {
     let script = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/import-main.jsfx");
-    let plugin = match jsfx::scan(&script) {
-        Err(e) if e.contains("without JSFX") => return eprintln!("skipped: {e}"),
-        r => r.unwrap().0,
+    let Some((plugin, _)) = scan_fixture(&script) else {
+        return;
     };
     let mut inst = instantiate(&plugin, None, 48000.0, 2, 1024).unwrap();
     let values = inst.values.clone();
@@ -120,9 +130,8 @@ fn jsfx_symlinked_import_is_followed() {
         "desc:Symlink\nimport link.jsfx\n@sample\nspl0 *= linked_gain;\nspl1 *= linked_gain;\n",
     )
     .unwrap();
-    let plugin = match jsfx::scan(&entry) {
-        Err(e) if e.contains("without JSFX") => return eprintln!("skipped: {e}"),
-        r => r.unwrap().0,
+    let Some((plugin, _)) = scan_fixture(&entry) else {
+        return;
     };
 
     let mut inst = instantiate(&plugin, None, 48000.0, 2, 1024).unwrap();
@@ -150,9 +159,8 @@ fn jsfx_source_total_budget_is_enforced() {
     }
     let entry = dir.join("entry.jsfx");
     std::fs::write(&entry, header).unwrap();
-    let plugin = match jsfx::scan(&entry) {
-        Err(e) if e.contains("without JSFX") => return eprintln!("skipped: {e}"),
-        r => r.unwrap().0,
+    let Some((plugin, _)) = scan_fixture(&entry) else {
+        return;
     };
 
     let Err(err) = instantiate(&plugin, None, 48000.0, 1, 1024) else {
@@ -180,9 +188,8 @@ fn jsfx_fifo_import_is_rejected_without_blocking() {
     );
     let entry = dir.join("entry.jsfx");
     std::fs::write(&entry, "desc:Fifo\nimport blocked.jsfx\n@init\n").unwrap();
-    let plugin = match jsfx::scan(&entry) {
-        Err(e) if e.contains("without JSFX") => return eprintln!("skipped: {e}"),
-        r => r.unwrap().0,
+    let Some((plugin, _)) = scan_fixture(&entry) else {
+        return;
     };
 
     let (tx, rx) = mpsc::channel();
@@ -205,9 +212,8 @@ fn jsfx_non_regular_import_is_rejected() {
     std::fs::create_dir(dir.join("blocked.jsfx")).unwrap();
     let entry = dir.join("entry.jsfx");
     std::fs::write(&entry, "desc:Blocked\nimport blocked.jsfx\n@init\n").unwrap();
-    let plugin = match jsfx::scan(&entry) {
-        Err(e) if e.contains("without JSFX") => return eprintln!("skipped: {e}"),
-        r => r.unwrap().0,
+    let Some((plugin, _)) = scan_fixture(&entry) else {
+        return;
     };
 
     let Err(err) = instantiate(&plugin, None, 48000.0, 1, 1024) else {

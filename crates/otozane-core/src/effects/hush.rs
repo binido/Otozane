@@ -738,11 +738,15 @@ mod tests {
         assert!(load(&dir).is_err());
     }
 
-    /// Real model tests; they skip when `scripts/build-hush.sh` has not been run.
+    /// Loads the real model when available and requires it in fixture-enabled runs.
     fn real(channels: usize) -> Option<Hush> {
         match Hush::new(channels) {
             Ok(h) => Some(h),
             Err(e) => {
+                assert!(
+                    std::env::var_os("OTOZANE_REQUIRE_TEST_FIXTURES").is_none(),
+                    "Hush test fixture could not be loaded: {e}"
+                );
                 eprintln!("skipping: {e}");
                 None
             }

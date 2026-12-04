@@ -33,7 +33,7 @@ The backends feed the engine interleaved `f32` at 48 kHz, mono or stereo, in int
 
 ## Tooling and validation
 
-- Use stable Rust and Cargo with edition 2024. The workspace requires Rust 1.95, which the locked `egui`/`eframe` 0.37.0 need. The backends use `pipewire` 0.10 and `cpal` 0.18.
+- Use the toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml) to reproduce CI. [Cargo.toml](Cargo.toml) defines the minimum supported Rust version.
 - **Linux** needs a C/C++ toolchain, Clang, `pkgconf`, and PipeWire development headers (`libpipewire-0.3-dev` on Debian). Use system RNNoise where packaged or run `scripts/build-rnnoise.sh` to supply the static library. Audio checks require a running PipeWire/WirePlumber session, PipeWire tools, and Python 3.
 - **macOS** needs Xcode command-line tools. Run `scripts/build-rnnoise.sh` before linking. For virtual microphone checks, build the driver with `scripts/build-driver.sh` (Git and CMake), install it via the app, and allow microphone access. The E2E script also needs FFmpeg and Python 3.
 - Run `scripts/build-hush.sh` to build the pinned Hush runtime and copy its model bundle, and `scripts/fetch-ysfx.sh` before building and testing JSFX. Both scripts need Git and place their output in `third_party/`. The JSFX build also needs CMake and a C++ toolchain. `scripts/fetch-ysfx.sh` and `otozane-plugins/build.rs` apply the tracked source-budget patch under `crates/otozane-plugins/patches/`, so a pristine fetched tree is patched automatically; keep that patch free of local-only edits.
@@ -50,7 +50,13 @@ Run these commands from the repository root after setup.
 | Linux audio smoke test | `scripts/e2e.sh` |
 | macOS audio smoke test | `scripts/e2e-macos.sh` |
 
-Keep unit tests next to the implementation in `#[cfg(test)]` modules. Plugin integration tests and fixtures live in `crates/otozane-plugins/tests/`. Hush, JSFX, and LSP checks can skip without the runtime and model, ysfx sources, or `/usr/lib/vst3/lsp-plugins.vst3`. Install the relevant dependency before claiming coverage. Run the focused check first, then the workspace suite for shared engine, IPC, or profile changes. For routing or device lifecycle changes, use the affected platform's smoke test. Linux prints levels from a synthetic source for inspection. macOS records the real mic and checks for room noise with effects off and digital silence when muted.
+Keep unit tests next to the implementation in `#[cfg(test)]` modules. Plugin integration tests and fixtures live in `crates/otozane-plugins/tests/`.
+
+## Project skills
+
+- For changes to DSP, routing, profiles, or plugin behavior, read [Verify Otozane audio](.agents/skills/verify-otozane-audio/SKILL.md) before choosing checks.
+- For changes to callbacks, drivers, or native plugin and runtime interfaces, read [Review Otozane native audio](.agents/skills/review-otozane-native-audio/SKILL.md) before declaring the diff ready.
+- When preparing a PR, read [Prepare an Otozane PR](.agents/skills/prepare-otozane-pr/SKILL.md) and use the repository template.
 
 ## Patterns and contracts
 
@@ -68,6 +74,6 @@ Keep unit tests next to the implementation in `#[cfg(test)]` modules. Plugin int
 
 ## Git and release workflow
 
-Use Conventional Commits, for example `fix(macos): preserve the selected input`. Before handoff, check the diff, run validation for the changed behavior, and report any platform or dependency coverage gaps. Update affected docs and tests alongside behavior changes.
+Use Conventional Commits, for example `fix(macos): preserve the selected input`. Changes to `main` go through a PR. Update affected docs and tests alongside behavior changes.
 
 For a release, add user-facing notes under `## X.Y.Z - YYYY-MM-DD` in `CHANGELOG.md`, bump the workspace version, and build to refresh `Cargo.lock`. Validate the notes with `scripts/release-notes.sh` and the release version as its argument. A pushed `vX.Y.Z` tag matching the manifest triggers the release workflow. It builds and tests with `--release --locked` before publishing Linux x86_64/aarch64 packages and a macOS arm64 DMG. Keep tag pushes and publishing to explicitly requested release work. See the [release workflow](.github/workflows/release.yml).
