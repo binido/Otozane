@@ -36,13 +36,16 @@ recording, mode = sys.argv[1:]
 if mode not in ("gain", "microphone"):
     sys.exit(f"Unknown recording check: {mode}")
 runs = [(phase, sum(1 for _ in windows)) for phase, windows in itertools.groupby(phases(recording, mode))]
+print(f"100 ms audio windows by phase: {runs}")
+if any(phase == "transition" and windows > 2 for phase, windows in runs):
+    sys.exit("Audio outside the expected phases exceeded two 100 ms transition windows")
+
 stable = [phase for phase, windows in runs if windows >= 5 and phase != "transition"]
 while stable and stable[0] == "mute":
     stable.pop(0)
 while stable and stable[-1] == "mute":
     stable.pop()
 
-print(f"100 ms audio windows by phase: {runs}")
 if stable != ["active", "mute", "active"]:
     sys.exit(f"Expected {mode} signal, digital silence, and recovery in the same recording")
 print(f"Verified {mode} signal, mute, and recovery")

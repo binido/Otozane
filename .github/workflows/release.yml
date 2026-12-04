@@ -78,6 +78,10 @@ jobs:
         if: matrix.arch == 'x86_64'
         run: cargo fmt --all -- --check
 
+      - name: Test the audio verifier
+        if: matrix.arch == 'x86_64'
+        run: python3 -B -m unittest discover -s scripts/tests
+
       - name: Lint
         run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
 
