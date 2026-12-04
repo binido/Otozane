@@ -6,6 +6,12 @@ Subcommands:
   publish  Validate local artifacts, reconcile a GitHub draft release
            idempotently, verify every remote asset and checksum, and promote
            the draft to published.
+
+Serialization:
+  .github/workflows/release.yml serializes publish jobs per tag via a job-level
+  concurrency group (`cancel-in-progress: false`). As defense in depth, this
+  script also re-verifies that the target release is still a draft immediately
+  before mutating notes or assets.
 """
 
 from __future__ import annotations
@@ -271,6 +277,13 @@ class GhClient:
             raise ReleaseError(f"Multiple releases exist for tag {tag}: {summary}")
         return matches[0]
 
+    def get_release(self, release_id: int) -> dict[str, Any]:
+        raw = self._run_text(["api", f"repos/{self.repo}/releases/{release_id}"])
+        parsed = json.loads(raw)
+        if not isinstance(parsed, dict):
+            raise ReleaseError(f"Unexpected release payload type for id={release_id}")
+        return parsed
+
     def create_draft_release(self, tag: str, notes_file: Path) -> None:
         self._run_text(
             [
@@ -462,6 +475,21 @@ def verify_remote_release(
             )
 
 
+def ensure_still_draft(client: GhClient, tag: str, draft_id: int, action: str) -> dict[str, Any]:
+    """Re-verify draft status immediately before mutating a release or its assets."""
+    current = client.get_release(draft_id)
+    if (
+        not current.get("draft", False)
+        or int(current.get("id", -1)) != draft_id
+        or current.get("tag_name") != tag
+    ):
+        raise ReleaseError(
+            f"Refusing to {action} on {tag} (id={draft_id}): "
+            f"release is no longer a draft (draft={current.get('draft')!r}, tag={current.get('tag_name')!r})"
+        )
+    return current
+
+
 def publish_release(
     client: GhClient,
     tag: str,
@@ -507,6 +535,7 @@ def publish_release(
             if dry_run:
                 print(f"[dry-run] Would update release notes on draft {tag}.")
             else:
+                ensure_still_draft(client, tag, int(release["id"]), "update release notes")
                 print(f"Updating release notes on draft {tag}...")
                 client.update_release_notes(int(release["id"]), notes_file)
 
@@ -524,6 +553,7 @@ def publish_release(
             if dry_run:
                 print(f"[dry-run] Would delete unexpected draft asset {name} (id={asset.get('id')}).")
             else:
+                ensure_still_draft(client, tag, draft_id, f"delete unexpected asset {name}")
                 print(f"Deleting unexpected draft asset {name} (id={asset.get('id')})...")
                 client.delete_asset(int(asset["id"]))
 
@@ -540,12 +570,14 @@ def publish_release(
             if dry_run:
                 print(f"[dry-run] Would delete stale/mismatched draft asset {name} (id={stale.get('id')}).")
             else:
+                ensure_still_draft(client, tag, draft_id, f"delete stale asset {name}")
                 print(f"Deleting stale/mismatched draft asset {name} (id={stale.get('id')})...")
                 client.delete_asset(int(stale["id"]))
 
         if dry_run:
             print(f"[dry-run] Would upload {name} to draft {tag}.")
         else:
+            ensure_still_draft(client, tag, draft_id, f"upload asset {name}")
             print(f"Uploading {name} to draft {tag}...")
             client.upload_asset(tag, local.path)
 
