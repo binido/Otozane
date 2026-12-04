@@ -25,6 +25,7 @@ use crate::{Instance, PluginControl};
 use otozane_core::config::{PluginFormat, PluginRef};
 use otozane_core::effects::Processor;
 use otozane_core::param::ParamDesc;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
@@ -423,64 +424,133 @@ impl IParameterChangesTrait for Changes {
     }
 }
 
-/// Sink parameter queue for output parameter changes reported during `process`.
-struct DiscardQueue;
+const MAX_OUTPUT_PARAMETER_QUEUES: usize = 64;
+const MAX_OUTPUT_PARAMETER_POINTS: usize = 64;
 
-impl Class for DiscardQueue {
+struct OutputQueue {
+    id: Cell<ParamID>,
+    points: RefCell<Vec<(int32, ParamValue)>>,
+}
+
+impl Class for OutputQueue {
     type Interfaces = (IParamValueQueue,);
 }
 
-impl IParamValueQueueTrait for DiscardQueue {
+impl IParamValueQueueTrait for OutputQueue {
     unsafe fn getParameterId(&self) -> ParamID {
-        0
+        self.id.get()
     }
     unsafe fn getPointCount(&self) -> int32 {
-        0
+        self.points.borrow().len() as int32
     }
-    unsafe fn getPoint(
-        &self,
-        _index: int32,
-        _offset: *mut int32,
-        _value: *mut ParamValue,
-    ) -> tresult {
-        kResultFalse
+    unsafe fn getPoint(&self, index: int32, offset: *mut int32, value: *mut ParamValue) -> tresult {
+        let points = self.points.borrow();
+        let Some(&(sample, normalized)) = points.get(index as usize) else {
+            return kResultFalse;
+        };
+        unsafe {
+            *offset = sample;
+            *value = normalized;
+        }
+        kResultOk
     }
-    unsafe fn addPoint(&self, _offset: int32, _value: ParamValue, index: *mut int32) -> tresult {
+    unsafe fn addPoint(&self, offset: int32, value: ParamValue, index: *mut int32) -> tresult {
+        let mut points = self.points.borrow_mut();
+        let slot = match points.binary_search_by_key(&offset, |&(sample, _)| sample) {
+            Ok(slot) => {
+                points[slot].1 = value;
+                slot
+            }
+            Err(slot) if points.len() < MAX_OUTPUT_PARAMETER_POINTS => {
+                points.insert(slot, (offset, value));
+                slot
+            }
+            Err(_) => {
+                if !index.is_null() {
+                    unsafe { *index = -1 };
+                }
+                return kOutOfMemory;
+            }
+        };
         if !index.is_null() {
-            unsafe { *index = 0 };
+            unsafe { *index = slot as int32 };
         }
         kResultOk
     }
 }
 
-/// Sink output parameter changes passed in `ProcessData` so plugins that expect
-/// a non-null pointer do not assert or log on the audio thread.
-struct DiscardChanges {
-    queue: ComWrapper<DiscardQueue>,
+/// Preallocated output changes scoped to a single process call.
+struct OutputChanges {
+    count: Cell<usize>,
+    queues: Vec<ComWrapper<OutputQueue>>,
 }
 
-impl Class for DiscardChanges {
+impl OutputChanges {
+    fn new() -> Self {
+        Self {
+            count: Cell::new(0),
+            queues: (0..MAX_OUTPUT_PARAMETER_QUEUES)
+                .map(|_| {
+                    ComWrapper::new(OutputQueue {
+                        id: Cell::new(0),
+                        points: RefCell::new(Vec::with_capacity(MAX_OUTPUT_PARAMETER_POINTS)),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    fn begin_block(&self) {
+        self.count.set(0);
+    }
+}
+
+impl Class for OutputChanges {
     type Interfaces = (IParameterChanges,);
 }
 
-impl IParameterChangesTrait for DiscardChanges {
+impl IParameterChangesTrait for OutputChanges {
     unsafe fn getParameterCount(&self) -> int32 {
-        0
+        self.count.get() as int32
     }
-    unsafe fn getParameterData(&self, _index: int32) -> *mut IParamValueQueue {
-        std::ptr::null_mut()
+    unsafe fn getParameterData(&self, index: int32) -> *mut IParamValueQueue {
+        if index as usize >= self.count.get() {
+            return std::ptr::null_mut();
+        }
+        self.queues[index as usize]
+            .as_com_ref::<IParamValueQueue>()
+            .map_or(std::ptr::null_mut(), |r| r.as_ptr())
     }
     unsafe fn addParameterData(
         &self,
-        _id: *const ParamID,
+        id: *const ParamID,
         index: *mut int32,
     ) -> *mut IParamValueQueue {
         if !index.is_null() {
-            unsafe { *index = 0 };
+            unsafe { *index = -1 };
         }
-        self.queue
-            .as_com_ref::<IParamValueQueue>()
-            .map_or(std::ptr::null_mut(), |r| r.as_ptr())
+        let Some(&id) = (unsafe { id.as_ref() }) else {
+            return std::ptr::null_mut();
+        };
+        let count = self.count.get();
+        let slot = match self.queues[..count]
+            .iter()
+            .position(|queue| queue.id.get() == id)
+        {
+            Some(slot) => slot,
+            None if count < self.queues.len() => {
+                let queue = &self.queues[count];
+                queue.id.set(id);
+                queue.points.borrow_mut().clear();
+                self.count.set(count + 1);
+                count
+            }
+            None => return std::ptr::null_mut(),
+        };
+        if !index.is_null() {
+            unsafe { *index = slot as int32 };
+        }
+        unsafe { self.getParameterData(slot as int32) }
     }
 }
 
@@ -795,15 +865,11 @@ pub fn instantiate(
                 })
                 .collect(),
         });
-        let out_changes = ComWrapper::new(DiscardChanges {
-            queue: ComWrapper::new(DiscardQueue),
-        });
         let processor = Vst3Processor::new(
             inner.clone(),
             ids.clone(),
             values.clone(),
             changes,
-            out_changes,
             &ins,
             &outs,
             max_block,
@@ -874,7 +940,7 @@ struct Vst3Processor {
     ids: Vec<ParamID>,
     last: Vec<f32>,
     changes: ComWrapper<Changes>,
-    out_changes: ComWrapper<DiscardChanges>,
+    out_changes: ComWrapper<OutputChanges>,
     ins: Vec<Vec<Vec<f32>>>,
     outs: Vec<Vec<Vec<f32>>>,
     in_ptrs: Vec<Vec<*mut f32>>,
@@ -888,6 +954,7 @@ struct Vst3Processor {
 // SAFETY: the raw pointers point into buffers owned by this struct, which are
 // never reallocated after construction; the struct is moved to the audio
 // thread as a whole and only used there.
+// The plugin borrows output parameter queues on that thread during process.
 unsafe impl Send for Vst3Processor {}
 
 impl Vst3Processor {
@@ -897,7 +964,6 @@ impl Vst3Processor {
         ids: Vec<ParamID>,
         values: Vec<f32>,
         changes: ComWrapper<Changes>,
-        out_changes: ComWrapper<DiscardChanges>,
         ins: &[usize],
         outs: &[usize],
         max_block: usize,
@@ -932,7 +998,7 @@ impl Vst3Processor {
             ids,
             last: values,
             changes,
-            out_changes,
+            out_changes: ComWrapper::new(OutputChanges::new()),
             ins: ins_b,
             outs: outs_b,
             in_ptrs,
@@ -977,6 +1043,7 @@ impl Processor for Vst3Processor {
             }
         }
         self.changes.count.store(count as i32, Ordering::Relaxed);
+        self.out_changes.begin_block();
 
         // Main input: adapt our channel count to the plugin's.
         if let Some(main) = self.ins.first_mut() {
@@ -1100,6 +1167,7 @@ pub fn find_bundles(dir: &Path) -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vst3::ComRef;
     use vst3::Steinberg::{IBStreamTrait, kInvalidArgument, kOutOfMemory, kResultOk};
 
     #[test]
@@ -1116,6 +1184,76 @@ mod tests {
                 s.write(b"x".as_ptr() as *mut c_void, 1, &mut n),
                 kOutOfMemory
             );
+        }
+    }
+
+    #[test]
+    fn output_parameter_changes_keep_each_queue_and_its_points_for_one_block() {
+        let changes = ComWrapper::new(OutputChanges::new());
+        let list = changes.as_com_ref::<IParameterChanges>().unwrap();
+        let mut index = -1;
+        unsafe {
+            let first_ptr = list.addParameterData(&42, &mut index);
+            assert_eq!(index, 0);
+            let first = ComRef::from_raw(first_ptr).unwrap();
+            let second_ptr = list.addParameterData(&17, &mut index);
+            assert_eq!(index, 1);
+            let second = ComRef::from_raw(second_ptr).unwrap();
+            assert_eq!(list.addParameterData(&42, &mut index), first_ptr);
+            assert_eq!(index, 0);
+            assert_eq!(list.getParameterCount(), 2);
+            assert_eq!(list.getParameterData(0), first_ptr);
+            assert_eq!(list.getParameterData(1), second_ptr);
+            assert_eq!(first.getParameterId(), 42);
+            assert_eq!(second.getParameterId(), 17);
+
+            assert_eq!(first.addPoint(7, 0.5, &mut index), kResultOk);
+            assert_eq!(first.addPoint(3, 0.25, &mut index), kResultOk);
+            assert_eq!(index, 0);
+            assert_eq!(first.addPoint(7, 0.75, &mut index), kResultOk);
+            assert_eq!(index, 1);
+            assert_eq!(first.getPointCount(), 2);
+            for (i, expected) in [(0, (3, 0.25)), (1, (7, 0.75))] {
+                let mut offset = -1;
+                let mut value = 0.0;
+                assert_eq!(first.getPoint(i, &mut offset, &mut value), kResultOk);
+                assert_eq!((offset, value), expected);
+            }
+            assert_eq!(second.getPointCount(), 0);
+
+            changes.begin_block();
+            assert_eq!(list.getParameterCount(), 0);
+            assert!(list.getParameterData(0).is_null());
+            let reused = ComRef::from_raw(list.addParameterData(&23, &mut index)).unwrap();
+            assert_eq!(reused.getParameterId(), 23);
+            assert_eq!(reused.getPointCount(), 0);
+        }
+    }
+
+    #[test]
+    fn output_parameter_changes_report_capacity_exhaustion() {
+        let changes = OutputChanges::new();
+        let mut index = -1;
+        unsafe {
+            for id in 0..MAX_OUTPUT_PARAMETER_QUEUES as ParamID {
+                assert!(!changes.addParameterData(&id, &mut index).is_null());
+            }
+            assert!(
+                changes
+                    .addParameterData(&(MAX_OUTPUT_PARAMETER_QUEUES as ParamID), &mut index)
+                    .is_null()
+            );
+            assert_eq!(index, -1);
+            let queue = ComRef::from_raw(changes.addParameterData(&0, &mut index)).unwrap();
+            for offset in 0..MAX_OUTPUT_PARAMETER_POINTS as int32 {
+                assert_eq!(queue.addPoint(offset, 0.5, &mut index), kResultOk);
+            }
+            assert_eq!(
+                queue.addPoint(MAX_OUTPUT_PARAMETER_POINTS as int32, 0.25, &mut index),
+                kOutOfMemory
+            );
+            assert_eq!(index, -1);
+            assert_eq!(queue.getPointCount(), MAX_OUTPUT_PARAMETER_POINTS as int32);
         }
     }
 }

@@ -107,19 +107,24 @@ fn resolve(bundle: &Path) -> Result<(Bundle, PathBuf), String> {
             macos.display()
         )
     })?;
-    // Otherwise a CFBundleExecutable such as "../x" loads code from outside the bundle.
-    let inside = match (exe.canonicalize(), macos.canonicalize()) {
-        (Ok(e), Ok(m)) => e.starts_with(m) && e.is_file(),
-        _ => false,
-    };
-    if !inside {
-        return Err(format!(
+    let outside = || {
+        format!(
             "bundle executable {} is not a file inside {}",
             exe.display(),
             macos.display()
-        ));
+        )
+    };
+    let canonical_bundle = bundle.canonicalize().map_err(|_| outside())?;
+    let canonical_macos = macos.canonicalize().map_err(|_| outside())?;
+    let canonical_exe = exe.canonicalize().map_err(|_| outside())?;
+    if canonical_macos == canonical_bundle
+        || !canonical_macos.starts_with(&canonical_bundle)
+        || !canonical_exe.starts_with(&canonical_macos)
+        || !canonical_exe.is_file()
+    {
+        return Err(outside());
     }
-    Ok((cf, exe))
+    Ok((cf, canonical_exe))
 }
 
 type Entry = unsafe extern "C" fn(CFBundleRef) -> bool;
@@ -145,7 +150,9 @@ impl Library {
         let lib = unsafe {
             libloading::os::unix::Library::open(
                 Some(&exe),
-                libloading::os::unix::RTLD_NOW | libloading::os::unix::RTLD_LOCAL,
+                libloading::os::unix::RTLD_NOW
+                    | libloading::os::unix::RTLD_LOCAL
+                    | libc::RTLD_FIRST,
             )
         }
         .map_err(|e| format!("cannot load {}: {e}", exe.display()))?;
@@ -273,6 +280,21 @@ mod tests {
         std::fs::write(&outside, b"x").unwrap();
         let b = bundle(dir.path(), Some("Engine"), &[]);
         std::os::unix::fs::symlink(&outside, b.join("Contents/MacOS/Engine")).unwrap();
+        let e = binary_path(&b).unwrap_err();
+        assert!(e.contains("is not a file inside"), "{e}");
+    }
+
+    #[test]
+    fn executable_directory_symlink_outside_the_bundle_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = dir.path().join("Outside");
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("Engine"), b"fixture").unwrap();
+        let b = bundle(dir.path(), Some("Engine"), &[]);
+        let macos = b.join("Contents/MacOS");
+        std::fs::remove_dir(&macos).unwrap();
+        std::os::unix::fs::symlink(&outside, &macos).unwrap();
+
         let e = binary_path(&b).unwrap_err();
         assert!(e.contains("is not a file inside"), "{e}");
     }
