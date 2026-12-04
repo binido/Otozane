@@ -82,6 +82,24 @@ def handle_api(args, state):
         sys.stdout.write(json.dumps(payload))
         return 0
 
+    if method == "GET" and "/releases/assets/" not in endpoint and "/releases/" in endpoint:
+        release_id = int(endpoint.rsplit("/", 1)[1])
+        record(state, "get_release", release_id=release_id)
+        promote_on = state.get("promote_on_get_release_call")
+        if promote_on is not None:
+            get_count = sum(1 for c in state["calls"] if c["kind"] == "get_release")
+            if get_count >= promote_on:
+                for rel in state["releases"]:
+                    if rel["id"] == release_id:
+                        rel["draft"] = False
+        save_state(state)
+        for rel in state["releases"]:
+            if rel["id"] == release_id:
+                sys.stdout.write(json.dumps(rel))
+                return 0
+        sys.stderr.write(f"release {release_id} not found\\n")
+        return 1
+
     if method == "GET" and "/releases/assets/" in endpoint:
         asset_id = int(endpoint.rsplit("/", 1)[1])
         record(state, "download_asset", asset_id=asset_id)
@@ -593,3 +611,76 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(state["releases"], [])
             mutating = {"create_release", "upload_asset", "delete_asset", "patch_release"}
             self.assertEqual([c for c in state["calls"] if c["kind"] in mutating], [])
+
+    def test_draft_promoted_before_mutation_aborts_without_mutating(self):
+        # Case 1: Draft transitions to published right after initial read, before any delete/upload.
+        with tempfile.TemporaryDirectory() as work:
+            env = PublishReleaseHarness(Path(work))
+            env.write_platform_assets()
+            self.assertEqual(env.run_prepare().returncode, 0)
+
+            (env.blobs / "stale").write_bytes(b"stale")
+            state = env.read_state()
+            state["promote_on_get_release_call"] = 1
+            state["releases"].append(
+                {
+                    "id": 77,
+                    "tag_name": env.tag,
+                    "draft": True,
+                    "body": env.notes.read_text(encoding="utf-8"),
+                    "assets": [
+                        {
+                            "id": 771,
+                            "name": "otozane-v0.7.0-macos-arm64.dmg",
+                            "size": 5,
+                            "state": "starter",
+                            "blob": "stale",
+                        },
+                        {
+                            "id": 772,
+                            "name": "stray.txt",
+                            "size": 5,
+                            "state": "uploaded",
+                            "blob": "stale",
+                        },
+                    ],
+                }
+            )
+            env.write_state(state)
+
+            pub = env.run_publish()
+            self.assertNotEqual(pub.returncode, 0)
+            self.assertIn("release is no longer a draft", pub.stderr)
+
+            final = env.read_state()
+            mutating = {"create_release", "upload_asset", "delete_asset", "patch_release"}
+            self.assertEqual([c for c in final["calls"] if c["kind"] in mutating], [])
+            self.assertEqual(len(final["releases"][0]["assets"]), 2)
+
+        # Case 2: Draft transitions to published partway through uploads (before the 2nd upload).
+        with tempfile.TemporaryDirectory() as work:
+            env = PublishReleaseHarness(Path(work))
+            env.write_platform_assets()
+            self.assertEqual(env.run_prepare().returncode, 0)
+
+            state = env.read_state()
+            state["promote_on_get_release_call"] = 2
+            state["releases"].append(
+                {
+                    "id": 78,
+                    "tag_name": env.tag,
+                    "draft": True,
+                    "body": env.notes.read_text(encoding="utf-8"),
+                    "assets": [],
+                }
+            )
+            env.write_state(state)
+
+            pub = env.run_publish()
+            self.assertNotEqual(pub.returncode, 0)
+            self.assertIn("release is no longer a draft", pub.stderr)
+
+            final = env.read_state()
+            uploads = [c["name"] for c in final["calls"] if c["kind"] == "upload_asset"]
+            self.assertEqual(len(uploads), 1)
+            self.assertEqual([c for c in final["calls"] if c["kind"] == "patch_release"], [])

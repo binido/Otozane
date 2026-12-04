@@ -198,6 +198,10 @@ jobs:
     if: github.event_name == 'push' && github.ref_type == 'tag'
     needs: [build, build-macos]
     runs-on: ubuntu-24.04
+    # Serialize publish runs per tag so concurrent reruns cannot race on the same draft.
+    concurrency:
+      group: release-publish-${{ github.ref }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
