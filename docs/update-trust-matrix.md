@@ -38,7 +38,7 @@ policy and per-channel fallback behavior for #53 to implement directly.
 | [`package-macos.sh`](../scripts/package-macos.sh) | Builds `Otozane.app` and `otozane-v<ver>-macos-arm64.dmg` with ad-hoc `codesign --sign -` (no Developer ID, no notarization). |
 | [`package-linux.sh`](../scripts/package-linux.sh) | Builds unsigned `.tar.gz`, `.deb` (`dpkg-deb`), and `.rpm` (`rpmbuild` with [`otozane.spec`](../packaging/linux/otozane.spec)). |
 | [`release.yml`](../.github/workflows/release.yml) & [`PKGBUILD.in`](../packaging/linux/PKGBUILD.in) | Generates `PKGBUILD` (referencing the release tarballs and their SHA-256 digests) and unsigned `SHA256SUMS`, then publishes all assets to the GitHub release using `GITHUB_TOKEN`. No signing keys exist in CI. |
-| [`install.sh`](../scripts/install.sh) | Manual CLI installer that fetches the release asset and checks same-release `SHA256SUMS` (transfer integrity only), then invokes `makepkg`, `apt-get`, `dnf`/`zypper --allow-unsigned-rpm`, or tarball extraction. |
+| [`install.sh`](../scripts/install.sh) | Manual CLI installer that fetches the release asset and checks same-release `SHA256SUMS` (transfer integrity only), then invokes `makepkg`, `apt-get`, `dnf`/`zypper --allow-unsigned-rpm`, or tarball extraction. For tarballs, `install_files` overwrites `otozane` and `otozaned` before copying `lib/otozane` under `set -e` without backup/rollback and does not stop a running `otozaned`. |
 
 ## Per-channel trust matrix (1.0)
 
@@ -51,7 +51,7 @@ None is permitted to perform in-app download, staging, or installation in 1.0.
 | **Debian / Ubuntu (`.deb`)** | Executable at `/usr/bin/otozane` owned by dpkg (`/var/lib/dpkg/info/otozane.list` lists the executable) ([`update_linux::Install::detect_at`](../crates/otozane-ui/src/update_linux.rs)). | Linux `x86_64` -> `otozane_<ver>-1_amd64.deb`; `aarch64` -> `otozane_<ver>-1_arm64.deb`. | **None.** `.deb` is unsigned and not served from a GPG-signed APT repository. `apt-get install ./file.deb` performs no cryptographic signature verification before running as root. Same-release `SHA256SUMS` is integrity only. | Check + release notes only (`Action::ReleasePage`). | **Release page + package manager.** Direct the user to download the matching `.deb` from the GitHub release page and install it with `sudo apt install ./otozane_<ver>-1_<arch>.deb` (or re-run the documented install flow), then restart Otozane. |
 | **Fedora / openSUSE (`.rpm`)** | Executable at `/usr/bin/otozane` owned by RPM (`rpm -qf --queryformat %{NAME}` returns `otozane`). | Linux `x86_64` -> `otozane-<ver>-1.x86_64.rpm`; `aarch64` -> `otozane-<ver>-1.aarch64.rpm`. | **None.** `.rpm` is unsigned and not served from a GPG-signed repository. Local `dnf install` skips local GPG checks by default and `zypper` explicitly passed `--allow-unsigned-rpm`. Same-release `SHA256SUMS` is integrity only. | Check + release notes only (`Action::ReleasePage`). | **Release page + package manager.** Direct the user to download the matching `.rpm` from the GitHub release page and install it with `sudo dnf install ./otozane-<ver>-1.<arch>.rpm` or `sudo zypper install ./otozane-<ver>-1.<arch>.rpm`, then restart Otozane. |
 | **Arch (`PKGBUILD` / `otozane-bin`)** | Executable at `/usr/bin/otozane` with `/var/lib/pacman/local/otozane-*` present. | Linux `x86_64` / `aarch64` -> `PKGBUILD` (consumes `otozane-v<ver>-linux-<arch>.tar.gz` with embedded SHA-256). | **External package manager workflow.** Pacman/AUR owns system package upgrades; Otozane must not bypass pacman. | Check + release notes only (`Action::ReleasePage`). | **Package manager / AUR helper + release page.** Show the AUR upgrade hint (`yay -S otozane-bin` or `paru -S otozane-bin`, or `makepkg -si` with the release `PKGBUILD`) and link to the GitHub release page. |
-| **Linux tarball** | Executable at `<prefix>/bin/otozane` where `<prefix>` is not `/` or `/usr` and `<prefix>/lib/otozane` is a directory (default `~/.local`). | Linux `x86_64` -> `otozane-v<ver>-linux-x86_64.tar.gz`; `aarch64` -> `otozane-v<ver>-linux-aarch64.tar.gz`. | **None.** Tarball is unsigned; same-release `SHA256SUMS` is integrity only. | Check + release notes only (`Action::ReleasePage`). | **Release page.** Direct the user to download the matching `.tar.gz` from the GitHub release page and run `./install.sh` (with `--prefix` if non-default), then restart Otozane. |
+| **Linux tarball** | Executable at `<prefix>/bin/otozane` where `<prefix>` is not `/` or `/usr` and `<prefix>/lib/otozane` is a directory (default `~/.local`). | Linux `x86_64` -> `otozane-v<ver>-linux-x86_64.tar.gz`; `aarch64` -> `otozane-v<ver>-linux-aarch64.tar.gz`. | **None.** Tarball is unsigned; same-release `SHA256SUMS` is integrity only. | Check + release notes only (`Action::ReleasePage`). | **Release page.** Direct the user to stop the running audio service (for example `systemctl --user stop otozane.service`, or stop the service from Otozane), download the matching `.tar.gz` from the GitHub release page, run `./install.sh` (with `--prefix` if non-default), and then start Otozane (and `otozane.service` if enabled) so the new `otozaned` runs. **Rollback gap:** current `scripts/install.sh` overwrites binaries before copying `lib/otozane` without restore-on-error and does not yet satisfy `PLAN.md`'s requirement that failed upgrades leave the previous version usable (prerequisite below). |
 | **Unknown / unsupported** | Dev builds, hand-copied binaries, macOS outside `.app` / App Translocation / read-only folder, or unsupported CPU arch. | No bound asset. | **None.** | Check + release notes only (`Action::ReleasePage`). | **Release page.** Show a generic hint pointing to the GitHub release page. |
 
 ## Enforcement contract for #53
@@ -72,15 +72,26 @@ new cryptographic dependencies:
    swap helper (`update_macos::stage` / `Staged::restart`). Remove or gate dead
    in-app install code paths cleanly while keeping `update_macos::driver_state()`
    and `update_linux::Install::detect()` (for accurate per-channel hints).
-4. **Preserve failure safety and existing installation.** Failed version checks
+4. **Add recoverable rollback to `scripts/install.sh` before retiring in-app
+   `Swap` (prerequisite).** Because `scripts/install.sh` currently overwrites
+   `otozane` and `otozaned` before copying `lib/otozane` and exits under
+   `set -e` without restoring previous files, it does not currently satisfy
+   `PLAN.md`'s requirement that failed upgrades leave the previous version
+   usable. Either in #53 or in a linked prerequisite landed before disabling
+   in-app `Swap` for tarball installs, update `scripts/install.sh` to stage
+   and swap (or back up and restore on failure) so a partial or failed manual
+   tarball upgrade leaves the prior installation intact. Keep the tarball
+   fallback hint aligned with stopping the audio service before running
+   `install.sh` and starting Otozane afterward.
+5. **Preserve failure safety and existing installation.** Failed version checks
    (offline, rate-limited, HTTP error, invalid JSON/tag) must report an
    actionable error and leave the running installation and `current_version`
    unchanged.
-5. **Align documentation and honesty about `SHA256SUMS`.** Update `README.md`,
+6. **Align documentation and honesty about `SHA256SUMS`.** Update `README.md`,
    `DEVELOPMENT.md`, and `ARCHITECTURE.md` in #53 so they describe manual
    updates via the release page or package manager and explicitly state that
    `SHA256SUMS` verifies transfer integrity only, not cryptographic authenticity.
-6. **Audit impact.** Disabling unauthenticated in-app installation resolves
+7. **Audit impact.** Disabling unauthenticated in-app installation resolves
    C-22 for 1.0 and removes live exposure to C-23 (macOS bundle swap recovery),
    C-26 (failed Linux update with Holding daemon), and C-27 (in-app tar
    extraction).
