@@ -97,6 +97,9 @@ pub struct App {
     /// The installed virtual microphone driver came from another build.
     #[cfg(target_os = "macos")]
     driver_needs_reinstall: bool,
+    /// Last failed virtual microphone driver install, reinstall, or removal.
+    #[cfg(target_os = "macos")]
+    last_driver_failure: Option<String>,
     page: Page,
     settings: UiSettings,
     status: Option<Status>,
@@ -159,6 +162,8 @@ impl App {
             seen_release: None,
             #[cfg(target_os = "macos")]
             driver_needs_reinstall: crate::update_macos::driver_state().needs_reinstall,
+            #[cfg(target_os = "macos")]
+            last_driver_failure: None,
             page,
             #[cfg(target_os = "macos")]
             last_update_failure,
@@ -542,8 +547,11 @@ impl App {
                 #[cfg(target_os = "macos")]
                 if !st.virtual_source_ready
                     && crate::driver::can_install()
-                    && ui.button("Install").clicked()
+                    && ui
+                        .add_enabled(!crate::driver::busy(), egui::Button::new("Install"))
+                        .clicked()
                 {
+                    self.last_driver_failure = None;
                     crate::driver::install();
                 }
             });
@@ -984,10 +992,14 @@ impl App {
         self.updates_section(ui);
         #[cfg(target_os = "macos")]
         {
+            let p = theme::current(ui.ctx());
             section(ui, "Virtual microphone");
             card(ui, |ui| {
                 let installed = crate::driver::installed();
-                let sub = if installed && self.driver_needs_reinstall {
+                let busy = crate::driver::busy();
+                let sub = if busy {
+                    "Updating Otozane Microphone..."
+                } else if installed && self.driver_needs_reinstall {
                     "Installed from another release. Reinstall it to match Otozane"
                 } else if installed {
                     "Installed. Apps record from \u{201c}Otozane Microphone\u{201d}"
@@ -995,14 +1007,26 @@ impl App {
                     "Not installed. Asks for the administrator password"
                 };
                 row(ui, "Otozane Microphone", Some(sub), |ui| {
-                    if installed && ui.add(widgets::danger(ui, "Remove")).clicked() {
+                    if installed
+                        && ui
+                            .add_enabled(!busy, widgets::danger(ui, "Remove"))
+                            .clicked()
+                    {
+                        self.last_driver_failure = None;
                         crate::driver::remove();
                     }
                     let label = if installed { "Reinstall" } else { "Install" };
-                    if crate::driver::can_install() && ui.add(widgets::tonal(ui, label)).clicked() {
+                    if crate::driver::can_install()
+                        && ui.add_enabled(!busy, widgets::tonal(ui, label)).clicked()
+                    {
+                        self.last_driver_failure = None;
                         crate::driver::install();
                     }
                 });
+                if let Some(message) = &self.last_driver_failure {
+                    widgets::divider(ui);
+                    self.error_row(ui, &p, message);
+                }
             });
         }
         section(ui, "Background");
@@ -1498,8 +1522,18 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         if let Some(r) = crate::driver::take_result() {
             let (msg, is_error) = match r {
-                Ok(m) => (m, false),
-                Err(e) => (format!("Virtual microphone: {e}"), true),
+                Ok(m) => {
+                    self.last_driver_failure = None;
+                    (m, false)
+                }
+                Err(e) => {
+                    self.last_driver_failure = if e == "Cancelled" {
+                        None
+                    } else {
+                        Some(e.clone())
+                    };
+                    (format!("Virtual microphone: {e}"), true)
+                }
             };
             self.toasts.push((msg, Instant::now(), is_error));
             self.driver_needs_reinstall = crate::update_macos::driver_state().needs_reinstall;

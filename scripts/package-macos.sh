@@ -36,6 +36,7 @@ for f in Hush-LICENSE DeepFilterNet-LICENSE-MIT DeepFilterNet-LICENSE-APACHE Hus
 done
 # Audio driver, copied to /Library/Audio/Plug-Ins/HAL by Settings -> Install. Signed by build-driver.sh.
 cp -R "$driver/Otozane.driver" "$app/Resources/"
+codesign --verify --deep --strict "$app/Resources/Otozane.driver"
 install -m644 "$driver"/libASPL-LICENSE* "$app/Resources/licenses/"
 # ysfx and WDL, linked statically for JSFX hosting.
 install -m644 "$root/third_party/ysfx/LICENSE" "$app/Resources/licenses/ysfx-LICENSE"
