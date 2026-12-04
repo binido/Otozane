@@ -8,6 +8,9 @@ edition = "2024"
 license = "MIT"
 rust-version = "1.95"
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
 [workspace.dependencies]
 otozane-core = { path = "crates/otozane-core" }
 otozane-pipewire = { path = "crates/otozane-pipewire" }
