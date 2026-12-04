@@ -74,6 +74,11 @@ Limitations:
 
 - VST3 plugins are scanned in separate processes but run inside the service.
   A plugin that crashes during processing stops the service.
+- VST2 plugins are not supported. Steinberg discontinued the VST2 SDK and
+  stopped issuing new VST2 host licenses in October 2018, and native Apple
+  Silicon VST2 support was never standardized. Use VST3 or JSFX instead (with
+  CLAP, Audio Units, LV2, and LADSPA planned for 1.0). See
+  [docs/vst2-decision.md](docs/vst2-decision.md).
 - Not implemented: CLAP, plugin editor windows. See [PLAN.md](PLAN.md).
 
 ## Interface
