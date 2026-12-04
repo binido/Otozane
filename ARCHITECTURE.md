@@ -311,7 +311,9 @@ teardown).
   preallocated host objects (no allocation on the audio thread from our side;
   what the plugin does inside `process` is up to the plugin). Hidden,
   read-only and bypass parameters are not exposed; bypass uses the chain's
-  crossfade.
+  crossfade. Plugin output changes use separate preallocated queues scoped to
+  each block, with room for 64 parameter IDs and 64 points per queue. The host
+  rejects additional IDs and points and discards output values after the block.
 - **State** (component + controller) is stored hex-encoded in the profile and
   refreshed whenever the profile is saved.
 - **Latency** is read when the plugin is activated (capped at one second).

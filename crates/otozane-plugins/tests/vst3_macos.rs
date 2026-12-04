@@ -1,4 +1,4 @@
-#![cfg(target_os = "macos")]
+#![cfg(all(target_os = "macos", target_arch = "aarch64"))]
 //! Integration checks for macOS VST3 bundle loading, SDK entry/exit lifecycle,
 //! Mach-O slice validation, and class discovery.
 
@@ -30,20 +30,14 @@ fn c_escape(path: &Path) -> String {
         .replace('"', "\\\"")
 }
 
-fn compile_macho(src: &str, out: &Path, arch: &str) {
+fn compile_macho(src: &str, out: &Path, arch: &str, kind: &str, libraries: &[&Path]) {
     let c_path = out.with_extension("c");
     std::fs::write(&c_path, src).unwrap();
     let status = Command::new("clang")
-        .args([
-            "-bundle",
-            "-arch",
-            arch,
-            "-framework",
-            "CoreFoundation",
-            "-o",
-        ])
+        .args([kind, "-arch", arch, "-framework", "CoreFoundation", "-o"])
         .arg(out)
         .arg(&c_path)
+        .args(libraries)
         .status()
         .expect("clang is required to build macOS VST3 test bundles");
     assert!(status.success(), "clang failed for arch {arch}");
@@ -54,7 +48,7 @@ fn make_bundle(dir: &Path, name: &str, exe_name: &str, arch: &str, src: &str) ->
     let macos = bundle.join("Contents/MacOS");
     std::fs::create_dir_all(&macos).unwrap();
     write_plist(&bundle, exe_name);
-    compile_macho(src, &macos.join(exe_name), arch);
+    compile_macho(src, &macos.join(exe_name), arch, "-bundle", &[]);
     bundle
 }
 
@@ -269,7 +263,7 @@ fn failed_bundle_entry_rejects_load_without_calling_bundle_exit() {
 }
 
 #[test]
-fn null_or_missing_factory_still_runs_bundle_exit() {
+fn null_factory_still_runs_bundle_exit() {
     let dir = tempfile::tempdir().unwrap();
     let trace = dir.path().join("trace.log");
     let src = mock_plugin_source(&trace, "bundleEntry", "bundleExit", "#define NULL_FACTORY");
@@ -278,6 +272,34 @@ fn null_or_missing_factory_still_runs_bundle_exit() {
     let err = Module::load(&bundle).err().unwrap();
     assert!(err.contains("GetPluginFactory returned null"), "{err}");
     assert_eq!(read_trace(&trace), vec!["entry", "exit"]);
+}
+
+#[test]
+fn missing_bundle_factory_still_runs_bundle_exit_even_with_a_dependency_factory() {
+    let dir = tempfile::tempdir().unwrap();
+    let dependency = dir.path().join("libDependency.dylib");
+    let dependency_trace = dir.path().join("dependency.log");
+    let dependency_source = mock_plugin_source(&dependency_trace, "bundleEntry", "bundleExit", "");
+    compile_macho(&dependency_source, &dependency, "arm64", "-dynamiclib", &[]);
+
+    let trace = dir.path().join("bundle.log");
+    let src = mock_plugin_source(&trace, "bundleEntry", "bundleExit", "#define NO_FACTORY");
+    let bundle = dir.path().join("MissingFactory.vst3");
+    let macos = bundle.join("Contents/MacOS");
+    std::fs::create_dir_all(&macos).unwrap();
+    write_plist(&bundle, "MissingBin");
+    compile_macho(
+        &src,
+        &macos.join("MissingBin"),
+        "arm64",
+        "-bundle",
+        &[&dependency],
+    );
+
+    let err = Module::load(&bundle).err().expect("bundle lacks a factory");
+    assert!(err.contains("no GetPluginFactory"), "{err}");
+    assert_eq!(read_trace(&trace), vec!["entry", "exit"]);
+    assert_eq!(read_trace(&dependency_trace), Vec::<String>::new());
 }
 
 #[test]
@@ -311,8 +333,8 @@ fn x86_64_only_bundle_is_rejected_and_universal_bundle_loads() {
     let src_uni = mock_plugin_source(&trace_uni, "bundleEntry", "bundleExit", "");
     let x86_slice = dir.path().join("slice-x86");
     let arm_slice = dir.path().join("slice-arm");
-    compile_macho(&src_uni, &x86_slice, "x86_64");
-    compile_macho(&src_uni, &arm_slice, "arm64");
+    compile_macho(&src_uni, &x86_slice, "x86_64", "-bundle", &[]);
+    compile_macho(&src_uni, &arm_slice, "arm64", "-bundle", &[]);
 
     let uni_bundle = dir.path().join("Universal.vst3");
     let macos = uni_bundle.join("Contents/MacOS");

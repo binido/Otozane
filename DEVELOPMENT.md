@@ -175,7 +175,7 @@ or universal `.vst3` bundles (standard roots `~/Library/Audio/Plug-Ins/VST3`
 and `/Library/Audio/Plug-Ins/VST3`).
 
 `tests/lsp.rs` runs against LSP plugins when `lsp-plugins-vst3` is installed
-and skips otherwise. On macOS, `tests/vst3_macos.rs` and `otozane-service`'s
+and skips otherwise. On Apple Silicon, `tests/vst3_macos.rs` and `otozane-service`'s
 `tests/vst3_scan.rs` compile self-contained Mach-O test bundles with `clang`
 and `lipo` to verify `bundleEntry`/`bundleExit` ordering, architecture
 validation, and `otozaned --scan` crash isolation.

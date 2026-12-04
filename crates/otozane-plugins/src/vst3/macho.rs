@@ -150,9 +150,9 @@ pub fn check<R: Read + Seek>(r: &mut R, len: u64, host: Arch) -> Result<(), Stri
             slice
                 .read_exact(&mut magic)
                 .map_err(|_| format!("the {arch} slice is truncated"))?;
-            thin(&mut slice, magic, host, &rebuild)
+            thin(&mut slice, magic, host, Some(arch), &rebuild)
         }
-        _ => thin(r, magic, host, &rebuild),
+        _ => thin(r, magic, host, None, &rebuild),
     }
 }
 
@@ -160,6 +160,7 @@ fn thin<R: Read>(
     r: &mut R,
     magic: [u8; 4],
     host: Arch,
+    fat_arch: Option<Arch>,
     rebuild: &dyn Fn(String) -> String,
 ) -> Result<(), String> {
     let (is_64, big) = match (u32::from_le_bytes(magic), u32::from_be_bytes(magic)) {
@@ -178,6 +179,15 @@ fn thin<R: Read>(
     if is_64 != (arch.cputype & CPU_ARCH_ABI64 != 0) {
         return Err("Mach-O header word size does not match its CPU type".into());
     }
+    if let Some(entry) = fat_arch
+        && (arch.cputype != entry.cputype || arch.subtype() != entry.subtype())
+    {
+        return Err(format!(
+            "Mach-O slice {arch} (CPU subtype {}) does not match the universal entry {entry} (CPU subtype {})",
+            arch.subtype(),
+            entry.subtype()
+        ));
+    }
     if !arch.runs_as(host) {
         return Err(rebuild(format!("executable is built for {arch} only")));
     }
@@ -186,7 +196,10 @@ fn thin<R: Read>(
             "executable is not a loadable Mach-O bundle or library (file type {filetype})"
         ));
     }
-    Ok(())
+    let mut remaining = [0; 16];
+    let len = if is_64 { 16 } else { 12 };
+    r.read_exact(&mut remaining[..len])
+        .map_err(|_| "Mach-O header is truncated".to_string())
 }
 
 fn read_u32<R: Read>(r: &mut R, big: bool) -> Result<u32, String> {
@@ -270,12 +283,18 @@ mod tests {
 
     #[test]
     fn universal_executable_uses_the_host_slice() {
-        let image = fat(&[
-            (Arch::X86_64, header(Arch::X86_64, MH_BUNDLE)),
-            (Arch::ARM64, header(Arch::ARM64, MH_BUNDLE)),
-        ]);
-        assert_eq!(run(&image, Arch::ARM64), Ok(()));
-        assert_eq!(run(&image, Arch::X86_64), Ok(()));
+        for subtype in [0, 1] {
+            let arm = Arch {
+                cpusubtype: subtype,
+                ..Arch::ARM64
+            };
+            let image = fat(&[
+                (Arch::X86_64, header(Arch::X86_64, MH_BUNDLE)),
+                (arm, header(arm, MH_BUNDLE)),
+            ]);
+            assert_eq!(run(&image, Arch::ARM64), Ok(()));
+            assert_eq!(run(&image, Arch::X86_64), Ok(()));
+        }
     }
 
     #[test]
@@ -290,9 +309,15 @@ mod tests {
 
     #[test]
     fn mismatched_slice_header_is_rejected() {
-        let image = fat(&[(Arch::ARM64, header(Arch::X86_64, MH_BUNDLE))]);
-        let e = run(&image, Arch::ARM64).unwrap_err();
-        assert!(e.contains("built for x86_64 only"), "{e}");
+        let arm64_v8 = Arch {
+            cpusubtype: 1,
+            ..Arch::ARM64
+        };
+        for slice in [arm64_v8, Arch::X86_64] {
+            let image = fat(&[(Arch::ARM64, header(slice, MH_BUNDLE))]);
+            let e = run(&image, Arch::ARM64).unwrap_err();
+            assert!(e.contains("does not match the universal entry"), "{e}");
+        }
     }
 
     #[test]
@@ -344,8 +369,16 @@ mod tests {
     #[test]
     fn slice_declared_shorter_than_header_is_rejected() {
         let mut image = fat(&[(Arch::ARM64, header(Arch::ARM64, MH_BUNDLE))]);
-        // Shrink declared slice size to 8 bytes while leaving the file bytes intact.
-        image[20..24].copy_from_slice(&8u32.to_be_bytes());
+        // The complete header is in the file but extends beyond the declared slice.
+        image[20..24].copy_from_slice(&31u32.to_be_bytes());
+        let e = run(&image, Arch::ARM64).unwrap_err();
+        assert!(e.contains("truncated"), "{e}");
+    }
+
+    #[test]
+    fn thin_header_must_include_all_32_bytes() {
+        let mut image = header(Arch::ARM64, MH_BUNDLE);
+        image.truncate(31);
         let e = run(&image, Arch::ARM64).unwrap_err();
         assert!(e.contains("truncated"), "{e}");
     }
