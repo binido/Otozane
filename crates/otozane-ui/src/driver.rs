@@ -130,6 +130,8 @@ impl InstallPlan {
 #[derive(Clone, Debug)]
 struct InstallTools {
     copy_cmd: String,
+    chown_cmd: String,
+    chmod_cmd: String,
     verify_cmd: String,
     move_cmd: String,
     restart_cmd: String,
@@ -139,6 +141,8 @@ impl InstallTools {
     fn system() -> Self {
         Self {
             copy_cmd: "/usr/bin/ditto --norsrc".into(),
+            chown_cmd: "/usr/sbin/chown -Rh root:wheel".into(),
+            chmod_cmd: "/bin/chmod -R u-s,g-s,go-w".into(),
             verify_cmd: "/usr/bin/codesign --verify --deep --strict".into(),
             move_cmd: "/bin/mv".into(),
             restart_cmd: "/usr/bin/killall coreaudiod".into(),
@@ -245,6 +249,15 @@ if ! {copy_cmd} "$src" "$staged" >/dev/null 2>&1; then
     exit 1
 fi
 
+if ! {chown_cmd} "$staged" >/dev/null 2>&1 || ! {chmod_cmd} "$staged" >/dev/null 2>&1; then
+    if [ -e "$installed" ] || [ -L "$installed" ]; then
+        echo "Could not secure the staged driver permissions. The previous driver was left in place." >&2
+    else
+        echo "Could not secure the staged driver permissions." >&2
+    fi
+    exit 1
+fi
+
 if [ ! -f "$staged/Contents/Info.plist" ] || [ ! -x "$staged/Contents/MacOS/{exe}" ] || ! {verify_cmd} "$staged" >/dev/null 2>&1; then
     if [ -e "$installed" ] || [ -L "$installed" ]; then
         echo "The staged driver failed verification. The previous driver was left in place." >&2
@@ -299,6 +312,8 @@ exit 0"#,
         installed = q(&plan.installed),
         stage_parent = q(&plan.stage_parent),
         copy_cmd = tools.copy_cmd,
+        chown_cmd = tools.chown_cmd,
+        chmod_cmd = tools.chmod_cmd,
         verify_cmd = tools.verify_cmd,
         move_cmd = tools.move_cmd,
         restart_cmd = tools.restart_cmd,
@@ -460,6 +475,8 @@ mod tests {
         );
         InstallTools {
             copy_cmd: "/usr/bin/ditto --norsrc".into(),
+            chown_cmd: "/usr/bin/true".into(),
+            chmod_cmd: "/bin/chmod -R u-s,g-s,go-w".into(),
             verify_cmd: "/usr/bin/codesign --verify --deep --strict".into(),
             move_cmd: "/bin/mv".into(),
             restart_cmd,
@@ -862,5 +879,128 @@ mod tests {
         assert!(!installed.exists());
         assert!(hal_entries(&hal_dir).is_empty());
         assert!(stage_entries(root.path()).is_empty());
+    }
+
+    fn assert_tree_permissions_hardened(root: &Path) {
+        let mut stack = vec![root.to_path_buf()];
+        while let Some(path) = stack.pop() {
+            let meta = fs::symlink_metadata(&path).unwrap();
+            let mode = meta.permissions().mode();
+            assert_eq!(
+                mode & 0o6022,
+                0,
+                "{} still has unsafe mode bits: {:o}",
+                path.display(),
+                mode
+            );
+            if meta.file_type().is_dir() {
+                for entry in fs::read_dir(&path).unwrap() {
+                    stack.push(entry.unwrap().path());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn system_install_script_hardens_ownership_and_permissions_before_swap() {
+        let plan = InstallPlan::new(
+            PathBuf::from("/Applications/Otozane.app/Contents/Resources/Otozane.driver"),
+            PathBuf::from(INSTALLED),
+        )
+        .unwrap();
+        let script = install_script(&plan, &InstallTools::system());
+        let copy_pos = script
+            .find("/usr/bin/ditto --norsrc \"$src\" \"$staged\"")
+            .expect("script copies staged bundle");
+        let chown_pos = script
+            .find("/usr/sbin/chown -Rh root:wheel \"$staged\"")
+            .expect("script sets root:wheel ownership on staged bundle");
+        let chmod_pos = script
+            .find("/bin/chmod -R u-s,g-s,go-w \"$staged\"")
+            .expect("script strips setuid/setgid and group/other write bits");
+        let verify_pos = script
+            .find("/usr/bin/codesign --verify --deep --strict \"$staged\"")
+            .expect("script verifies staged bundle");
+        let swap_pos = script
+            .find("/bin/mv \"$staged\" \"$installed\"")
+            .expect("script swaps staged bundle into HAL");
+        assert!(copy_pos < chown_pos);
+        assert!(chown_pos < chmod_pos);
+        assert!(chmod_pos < verify_pos);
+        assert!(verify_pos < swap_pos);
+    }
+
+    #[test]
+    fn install_hardens_non_root_bundle_ownership_and_permissions() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let src = make_driver_bundle(&src_dir, "1.0.0");
+
+        // Simulate a non-root-owned source bundle with group/world-writable and setuid/setgid bits.
+        let exe = src.join("Contents/MacOS").join(DRIVER_EXECUTABLE);
+        let plist = src.join("Contents/Info.plist");
+        fs::set_permissions(&src, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(&plist, fs::Permissions::from_mode(0o666)).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o6777)).unwrap();
+        sign_bundle(&src);
+
+        let installed = hal_dir.join("Otozane.driver");
+        let restart_marker = root.path().join("restarted");
+        let chown_log = root.path().join("chown.log");
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        tools.chown_cmd = write_script(
+            &hooks_dir,
+            "record_chown.sh",
+            &format!(
+                "printf '%s\\n' \"$1\" >> {}",
+                shell_quote(&chown_log.to_string_lossy())
+            ),
+        );
+
+        execute_plan(&plan, &tools).unwrap();
+
+        let chowned = fs::read_to_string(&chown_log).unwrap();
+        assert!(
+            chowned.contains(".otozane-driver-stage.")
+                && chowned.trim().ends_with("/Otozane.driver"),
+            "unexpected chown target: {chowned}"
+        );
+        validate_driver_bundle(&installed).unwrap();
+        assert_tree_permissions_hardened(&installed);
+        assert!(restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+    }
+
+    #[test]
+    fn reinstall_permission_hardening_failure_preserves_existing_driver() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let src = make_driver_bundle(&src_dir, "2.0.0");
+        let restart_marker = root.path().join("restarted");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        tools.chown_cmd = "/usr/bin/false".into();
+
+        let err = execute_plan(&plan, &tools).unwrap_err();
+        assert!(
+            err.contains(
+                "Could not secure the staged driver permissions. The previous driver was left in place."
+            ),
+            "unexpected: {err}"
+        );
+        assert_eq!(bundle_version(&installed).as_deref(), Some("1.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(!restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+        assert_eq!(hal_entries(&hal_dir), vec!["Otozane.driver"]);
     }
 }
