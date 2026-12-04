@@ -365,7 +365,7 @@ fn strip_quarantine(app: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn is_arm64(exe: &Path) -> bool {
+pub(crate) fn is_arm64(exe: &Path) -> bool {
     let Ok(out) = Command::new("/usr/bin/lipo")
         .args(["-archs"])
         .arg(exe)
@@ -463,7 +463,7 @@ fn app_version(app: &Path) -> Option<String> {
 
 /// Reads a `<key>NAME</key><string>VALUE</string>` pair from an XML plist.
 /// Info.plist values used here are plain strings, a full parser is not needed.
-fn plist_value(text: &str, key: &str) -> Option<String> {
+pub(crate) fn plist_value(text: &str, key: &str) -> Option<String> {
     let open = format!("<key>{key}</key>");
     let rest = &text[text.find(&open)? + open.len()..];
     let start = rest.find("<string>")? + "<string>".len();
