@@ -380,6 +380,129 @@ pub(crate) fn shell_quote(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    fn make_driver_bundle(dir: &Path, version: &str) -> PathBuf {
+        let bundle = dir.join("Otozane.driver");
+        let macos = bundle.join("Contents/MacOS");
+        fs::create_dir_all(&macos).unwrap();
+        let exe = macos.join(DRIVER_EXECUTABLE);
+        fs::copy("/usr/bin/true", &exe).unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        write_info_plist(
+            &bundle,
+            DRIVER_BUNDLE_ID,
+            DRIVER_EXECUTABLE,
+            DRIVER_PACKAGE_TYPE,
+            version,
+        );
+        sign_bundle(&bundle);
+        bundle
+    }
+
+    fn write_info_plist(
+        bundle: &Path,
+        bundle_id: &str,
+        executable: &str,
+        package_type: &str,
+        version: &str,
+    ) {
+        let plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleExecutable</key><string>{executable}</string>
+    <key>CFBundleIdentifier</key><string>{bundle_id}</string>
+    <key>CFBundlePackageType</key><string>{package_type}</string>
+    <key>CFBundleShortVersionString</key><string>{version}</string>
+    <key>CFBundleVersion</key><string>{version}</string>
+</dict>
+</plist>
+"#
+        );
+        fs::write(bundle.join("Contents/Info.plist"), plist).unwrap();
+    }
+
+    fn sign_bundle(bundle: &Path) {
+        let out = Command::new("/usr/bin/codesign")
+            .args(["--force", "--sign", "-"])
+            .arg(bundle)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "codesign failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    fn bundle_version(bundle: &Path) -> Option<String> {
+        let plist = fs::read_to_string(bundle.join("Contents/Info.plist")).ok()?;
+        crate::update_macos::plist_value(&plist, "CFBundleVersion")
+    }
+
+    fn write_script(dir: &Path, name: &str, body: &str) -> String {
+        let path = dir.join(name);
+        fs::write(&path, format!("#!/bin/sh\n{body}\n")).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+        shell_quote(&path.to_string_lossy())
+    }
+
+    fn test_tools(hooks_dir: &Path, restart_marker: &Path) -> InstallTools {
+        let restart_cmd = write_script(
+            hooks_dir,
+            "restart.sh",
+            &format!(
+                "echo restarted >> {}",
+                shell_quote(&restart_marker.to_string_lossy())
+            ),
+        );
+        InstallTools {
+            copy_cmd: "/usr/bin/ditto --norsrc".into(),
+            verify_cmd: "/usr/bin/codesign --verify --deep --strict".into(),
+            move_cmd: "/bin/mv".into(),
+            restart_cmd,
+        }
+    }
+
+    fn execute_plan(plan: &InstallPlan, tools: &InstallTools) -> Result<(), String> {
+        let was_installed = plan.installed.exists();
+        if let Err(e) = validate_driver_bundle(&plan.src) {
+            return Err(if was_installed {
+                format!("{e} The previous driver was left in place.")
+            } else {
+                e
+            });
+        }
+        let script = install_script(plan, tools);
+        let out = Command::new("/bin/sh")
+            .args(["-c", &script])
+            .output()
+            .map_err(|e| e.to_string())?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&out.stderr).trim().to_string())
+        }
+    }
+
+    fn stage_entries(stage_parent: &Path) -> Vec<String> {
+        fs::read_dir(stage_parent)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|name| name.starts_with(".otozane-driver-stage."))
+            .collect()
+    }
+
+    fn hal_entries(hal_dir: &Path) -> Vec<String> {
+        fs::read_dir(hal_dir)
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect()
+    }
 
     #[test]
     fn quotes_paths_for_the_shell() {
@@ -403,5 +526,341 @@ mod tests {
             ),
             "Could not stage the replacement driver. The previous driver was left in place."
         );
+    }
+
+    #[test]
+    fn first_install_succeeds_and_cleans_up_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let src = make_driver_bundle(&src_dir, "1.0.0");
+        let installed = hal_dir.join("Otozane.driver");
+        let restart_marker = root.path().join("restarted");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let tools = test_tools(&hooks_dir, &restart_marker);
+        execute_plan(&plan, &tools).unwrap();
+
+        assert_eq!(bundle_version(&installed).as_deref(), Some("1.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+        assert_eq!(hal_entries(&hal_dir), vec!["Otozane.driver"]);
+    }
+
+    #[test]
+    fn reinstall_succeeds_replaces_driver_and_cleans_up_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let src = make_driver_bundle(&src_dir, "2.0.0");
+        let restart_marker = root.path().join("restarted");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let tools = test_tools(&hooks_dir, &restart_marker);
+        execute_plan(&plan, &tools).unwrap();
+
+        assert_eq!(bundle_version(&installed).as_deref(), Some("2.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+        assert_eq!(hal_entries(&hal_dir), vec!["Otozane.driver"]);
+    }
+
+    #[test]
+    fn validation_rejects_invalid_bundles_without_touching_existing_driver() {
+        let root = tempfile::tempdir().unwrap();
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let restart_marker = root.path().join("restarted");
+        let tools = test_tools(&hooks_dir, &restart_marker);
+
+        // 1. Missing Info.plist
+        let missing_plist_dir = root.path().join("missing_plist");
+        let bad = make_driver_bundle(&missing_plist_dir, "2.0.0");
+        fs::remove_file(bad.join("Contents/Info.plist")).unwrap();
+        let err =
+            execute_plan(&InstallPlan::new(bad, installed.clone()).unwrap(), &tools).unwrap_err();
+        assert!(err.contains("missing Info.plist"), "unexpected: {err}");
+        assert!(err.contains("The previous driver was left in place."));
+
+        // 2. Wrong CFBundleIdentifier
+        let wrong_id_dir = root.path().join("wrong_id");
+        let bad = make_driver_bundle(&wrong_id_dir, "2.0.0");
+        write_info_plist(
+            &bad,
+            "com.example.other.driver",
+            DRIVER_EXECUTABLE,
+            DRIVER_PACKAGE_TYPE,
+            "2.0.0",
+        );
+        sign_bundle(&bad);
+        let err =
+            execute_plan(&InstallPlan::new(bad, installed.clone()).unwrap(), &tools).unwrap_err();
+        assert!(
+            err.contains("unexpected bundle identifier"),
+            "unexpected: {err}"
+        );
+
+        // 3. Non-arm64 executable
+        let non_arm64_dir = root.path().join("non_arm64");
+        let bad = make_driver_bundle(&non_arm64_dir, "2.0.0");
+        let exe = bad.join("Contents/MacOS").join(DRIVER_EXECUTABLE);
+        fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+        let err =
+            execute_plan(&InstallPlan::new(bad, installed.clone()).unwrap(), &tools).unwrap_err();
+        assert!(
+            err.contains("runnable Apple Silicon executable"),
+            "unexpected: {err}"
+        );
+
+        // 4. Tampered signature
+        let tampered_dir = root.path().join("tampered");
+        let bad = make_driver_bundle(&tampered_dir, "2.0.0");
+        fs::write(bad.join("Contents/extra.txt"), "tampered").unwrap();
+        let err =
+            execute_plan(&InstallPlan::new(bad, installed.clone()).unwrap(), &tools).unwrap_err();
+        assert!(err.contains("signature verification"), "unexpected: {err}");
+
+        // Existing driver stayed intact and Core Audio was never restarted.
+        assert_eq!(bundle_version(&installed).as_deref(), Some("1.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(!restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+    }
+
+    #[test]
+    fn reinstall_copy_failure_preserves_existing_driver_and_cleans_partial_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let src = make_driver_bundle(&src_dir, "2.0.0");
+        let restart_marker = root.path().join("restarted");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        tools.copy_cmd = write_script(
+            &hooks_dir,
+            "fail_copy.sh",
+            "mkdir -p \"$2/Contents\" && echo partial > \"$2/Contents/partial\" && exit 1",
+        );
+
+        let err = execute_plan(&plan, &tools).unwrap_err();
+        assert!(
+            err.contains(
+                "Could not stage the replacement driver. The previous driver was left in place."
+            ),
+            "unexpected: {err}"
+        );
+        assert_eq!(bundle_version(&installed).as_deref(), Some("1.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(!restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+        assert_eq!(hal_entries(&hal_dir), vec!["Otozane.driver"]);
+    }
+
+    #[test]
+    fn reinstall_post_stage_verify_failure_preserves_existing_driver() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let src = make_driver_bundle(&src_dir, "2.0.0");
+        let restart_marker = root.path().join("restarted");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        tools.verify_cmd = "/usr/bin/false".into();
+
+        let err = execute_plan(&plan, &tools).unwrap_err();
+        assert!(
+            err.contains(
+                "The staged driver failed verification. The previous driver was left in place."
+            ),
+            "unexpected: {err}"
+        );
+        assert_eq!(bundle_version(&installed).as_deref(), Some("1.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(!restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+        assert_eq!(hal_entries(&hal_dir), vec!["Otozane.driver"]);
+    }
+
+    #[test]
+    fn reinstall_backup_move_failure_preserves_existing_driver() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let src = make_driver_bundle(&src_dir, "2.0.0");
+        let restart_marker = root.path().join("restarted");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        tools.move_cmd = "/usr/bin/false".into();
+
+        let err = execute_plan(&plan, &tools).unwrap_err();
+        assert!(
+            err.contains(
+                "Could not back up the previous driver. The previous driver was left in place."
+            ),
+            "unexpected: {err}"
+        );
+        assert_eq!(bundle_version(&installed).as_deref(), Some("1.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(!restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+        assert_eq!(hal_entries(&hal_dir), vec!["Otozane.driver"]);
+    }
+
+    #[test]
+    fn reinstall_swap_failure_restores_previous_driver_and_cleans_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let src = make_driver_bundle(&src_dir, "2.0.0");
+        let restart_marker = root.path().join("restarted");
+        let counter = root.path().join("mv_count");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        // Call 1 (backup): succeed. Call 2 (swap): fail. Call 3 (restore): succeed.
+        tools.move_cmd = write_script(
+            &hooks_dir,
+            "fail_second_mv.sh",
+            &format!(
+                "c=$(cat {cnt} 2>/dev/null || echo 0)\n\
+                 c=$((c + 1))\n\
+                 echo \"$c\" > {cnt}\n\
+                 if [ \"$c\" -eq 2 ]; then exit 1; fi\n\
+                 exec /bin/mv \"$@\"",
+                cnt = shell_quote(&counter.to_string_lossy())
+            ),
+        );
+
+        let err = execute_plan(&plan, &tools).unwrap_err();
+        assert!(
+            err.contains(
+                "Could not install the replacement driver. The previous driver was restored."
+            ),
+            "unexpected: {err}"
+        );
+        assert_eq!(bundle_version(&installed).as_deref(), Some("1.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(!restart_marker.exists());
+        assert!(stage_entries(root.path()).is_empty());
+        assert_eq!(hal_entries(&hal_dir), vec!["Otozane.driver"]);
+    }
+
+    #[test]
+    fn reinstall_swap_and_restore_failure_preserves_backup_and_reports_path() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let src = make_driver_bundle(&src_dir, "2.0.0");
+        let restart_marker = root.path().join("restarted");
+        let counter = root.path().join("mv_count");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        // Call 1 (backup): succeed. Calls 2 and 3 (swap & restore): fail.
+        tools.move_cmd = write_script(
+            &hooks_dir,
+            "fail_swap_and_restore.sh",
+            &format!(
+                "c=$(cat {cnt} 2>/dev/null || echo 0)\n\
+                 c=$((c + 1))\n\
+                 echo \"$c\" > {cnt}\n\
+                 if [ \"$c\" -ge 2 ]; then exit 1; fi\n\
+                 exec /bin/mv \"$@\"",
+                cnt = shell_quote(&counter.to_string_lossy())
+            ),
+        );
+
+        let err = execute_plan(&plan, &tools).unwrap_err();
+        assert!(
+            err.contains("could not restore the previous driver from"),
+            "unexpected: {err}"
+        );
+        assert!(err.contains("backup.driver"), "unexpected: {err}");
+        assert!(!installed.exists());
+        assert!(hal_entries(&hal_dir).is_empty());
+        let stages = stage_entries(root.path());
+        assert_eq!(stages.len(), 1);
+        let preserved_backup = root.path().join(&stages[0]).join("backup.driver");
+        assert_eq!(bundle_version(&preserved_backup).as_deref(), Some("1.0.0"));
+        assert!(!restart_marker.exists());
+    }
+
+    #[test]
+    fn reinstall_restart_failure_restores_previous_driver_and_cleans_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let installed = make_driver_bundle(&hal_dir, "1.0.0");
+        let src = make_driver_bundle(&src_dir, "2.0.0");
+        let restart_marker = root.path().join("restarted");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        tools.restart_cmd = "/usr/bin/false".into();
+
+        let err = execute_plan(&plan, &tools).unwrap_err();
+        assert!(
+            err.contains("Could not restart Core Audio. The previous driver was restored."),
+            "unexpected: {err}"
+        );
+        assert_eq!(bundle_version(&installed).as_deref(), Some("1.0.0"));
+        validate_driver_bundle(&installed).unwrap();
+        assert!(stage_entries(root.path()).is_empty());
+        assert_eq!(hal_entries(&hal_dir), vec!["Otozane.driver"]);
+    }
+
+    #[test]
+    fn first_install_restart_failure_rolls_back_and_cleans_stage() {
+        let root = tempfile::tempdir().unwrap();
+        let src_dir = root.path().join("src");
+        let hal_dir = root.path().join("HAL");
+        let hooks_dir = root.path().join("hooks");
+        fs::create_dir_all(&hooks_dir).unwrap();
+        let src = make_driver_bundle(&src_dir, "1.0.0");
+        let installed = hal_dir.join("Otozane.driver");
+        let restart_marker = root.path().join("restarted");
+
+        let plan = InstallPlan::new(src, installed.clone()).unwrap();
+        let mut tools = test_tools(&hooks_dir, &restart_marker);
+        tools.restart_cmd = "/usr/bin/false".into();
+
+        let err = execute_plan(&plan, &tools).unwrap_err();
+        assert!(
+            err.contains("Could not restart Core Audio. The driver installation was rolled back."),
+            "unexpected: {err}"
+        );
+        assert!(!installed.exists());
+        assert!(hal_entries(&hal_dir).is_empty());
+        assert!(stage_entries(root.path()).is_empty());
     }
 }
