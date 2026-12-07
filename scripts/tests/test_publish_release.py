@@ -285,13 +285,10 @@ class PublishReleaseHarness:
     def write_platform_assets(self) -> None:
         v = self.version
         payloads = {
-            f"otozane-{v}-1.aarch64.rpm": f"rpm-aarch64-{v}\n".encode(),
             f"otozane-{v}-1.x86_64.rpm": f"rpm-x86_64-{v}\n".encode(),
-            f"otozane-v{v}-linux-aarch64.tar.gz": f"tar-aarch64-{v}\n".encode(),
             f"otozane-v{v}-linux-x86_64.tar.gz": f"tar-x86_64-{v}\n".encode(),
             f"otozane-v{v}-macos-arm64.dmg": f"dmg-arm64-{v}\n".encode(),
             f"otozane_{v}-1_amd64.deb": f"deb-amd64-{v}\n".encode(),
-            f"otozane_{v}-1_arm64.deb": f"deb-arm64-{v}\n".encode(),
         }
         for name, content in payloads.items():
             (self.dist / name).write_bytes(content)
@@ -363,12 +360,12 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(len(state["releases"]), 1)
             rel = state["releases"][0]
             self.assertFalse(rel["draft"])
-            self.assertEqual(len(rel["assets"]), 9)
+            self.assertEqual(len(rel["assets"]), 6)
 
             call_kinds = [c["kind"] for c in state["calls"]]
             self.assertEqual(call_kinds.count("create_release"), 1)
-            self.assertEqual(call_kinds.count("upload_asset"), 9)
-            self.assertEqual(call_kinds.count("download_asset"), 9)
+            self.assertEqual(call_kinds.count("upload_asset"), 6)
+            self.assertEqual(call_kinds.count("download_asset"), 6)
             self.assertEqual(call_kinds[-1], "patch_release")
             self.assertEqual(state["calls"][-1]["fields"], {"draft": False})
 
@@ -389,7 +386,7 @@ class PublishReleaseTests(unittest.TestCase):
             # Also test publish directly when an expected local asset is deleted after prepare.
             env.write_platform_assets()
             self.assertEqual(env.run_prepare().returncode, 0)
-            (env.dist / "otozane_0.7.0-1_arm64.deb").unlink()
+            (env.dist / "otozane_0.7.0-1_amd64.deb").unlink()
 
             pub = env.run_publish()
             self.assertNotEqual(pub.returncode, 0)
@@ -415,7 +412,7 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(env.run_prepare().returncode, 0)
 
             state = env.read_state()
-            state["fail_upload_on_name"] = "otozane-v0.7.0-linux-aarch64.tar.gz"
+            state["fail_upload_on_name"] = "otozane-v0.7.0-linux-x86_64.tar.gz"
             state["leave_starter_on_fail"] = True
             env.write_state(state)
 
@@ -427,14 +424,13 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(len(mid["releases"]), 1)
             self.assertTrue(mid["releases"][0]["draft"])
             first_uploads = [c["name"] for c in mid["calls"] if c["kind"] == "upload_asset"]
-            # PKGBUILD, aarch64.rpm, x86_64.rpm succeeded; linux-aarch64.tar.gz failed as starter.
+            # PKGBUILD and x86_64.rpm succeeded; linux-x86_64.tar.gz failed as starter.
             self.assertEqual(
                 first_uploads,
                 [
                     "PKGBUILD",
-                    "otozane-0.7.0-1.aarch64.rpm",
                     "otozane-0.7.0-1.x86_64.rpm",
-                    "otozane-v0.7.0-linux-aarch64.tar.gz",
+                    "otozane-v0.7.0-linux-x86_64.tar.gz",
                 ],
             )
 
@@ -451,17 +447,16 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(len(final["releases"]), 1)
             self.assertFalse(final["releases"][0]["draft"])
 
-            # Existing draft was reused without recreating, and the 3 verified assets were not re-uploaded.
+            # Existing draft was reused without recreating, and the 2 verified assets were not re-uploaded.
             self.assertEqual([c for c in final["calls"] if c["kind"] == "create_release"], [])
             resumed_uploads = [c["name"] for c in final["calls"] if c["kind"] == "upload_asset"]
             for kept in (
                 "PKGBUILD",
-                "otozane-0.7.0-1.aarch64.rpm",
                 "otozane-0.7.0-1.x86_64.rpm",
             ):
                 self.assertNotIn(kept, resumed_uploads)
-            self.assertIn("otozane-v0.7.0-linux-aarch64.tar.gz", resumed_uploads)
-            self.assertEqual(len(resumed_uploads), 6)
+            self.assertIn("otozane-v0.7.0-linux-x86_64.tar.gz", resumed_uploads)
+            self.assertEqual(len(resumed_uploads), 4)
             self.assertEqual(len([c for c in final["calls"] if c["kind"] == "delete_asset"]), 1)
 
     def test_reconciles_corrupt_and_stray_draft_assets_without_digest_metadata(self):
@@ -520,7 +515,7 @@ class PublishReleaseTests(unittest.TestCase):
             rel = final["releases"][0]
             self.assertFalse(rel["draft"])
             self.assertEqual(rel["body"], env.notes.read_text(encoding="utf-8"))
-            self.assertEqual(len(rel["assets"]), 9)
+            self.assertEqual(len(rel["assets"]), 6)
             self.assertNotIn("unexpected.txt", [a["name"] for a in rel["assets"]])
 
             deleted_ids = [c["asset_id"] for c in final["calls"] if c["kind"] == "delete_asset"]
