@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 const POLL: Duration = Duration::from_millis(33);
+#[cfg(any(target_os = "macos", test))]
 const UPDATE_START_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Master processing mode, shown as one three-way choice.
@@ -382,6 +383,7 @@ fn close_service(timeout: Duration) {
     }
 }
 
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 fn update_connection(path: &std::path::Path) -> std::io::Result<Option<Client>> {
     match Client::connect_to(path) {
         Ok(client) => Ok(Some(client)),
@@ -429,6 +431,7 @@ fn stop_for_update_at(
     exited
 }
 
+#[cfg(any(target_os = "macos", test))]
 pub(crate) fn wait_for_updated_service(
     verify: impl Fn(&Client, &Status) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
@@ -439,6 +442,7 @@ pub(crate) fn wait_for_updated_service(
     )
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn wait_for_service_at(
     path: &std::path::Path,
     timeout: Duration,
@@ -477,26 +481,7 @@ fn wait_for_service_at(
     }
 }
 
-#[cfg(target_os = "linux")]
-pub fn running_service_matches(executable: &std::path::Path) -> std::io::Result<Option<bool>> {
-    update_connection(&otozane_core::protocol::socket_path())?
-        .map(|client| service_matches_executable(&client, executable))
-        .transpose()
-}
-
-#[cfg(target_os = "linux")]
-pub fn service_matches_executable(
-    client: &Client,
-    executable: &std::path::Path,
-) -> std::io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-
-    let pid = service_peer_pid(client)?;
-    let running = std::fs::metadata(format!("/proc/{pid}/exe"))?;
-    let installed = std::fs::metadata(executable)?;
-    Ok((running.dev(), running.ino()) == (installed.dev(), installed.ino()))
-}
-
+#[cfg(any(target_os = "macos", all(test, target_os = "linux")))]
 fn wait_for_service_exit(path: &std::path::Path, timeout: Duration) -> std::io::Result<()> {
     let start = Instant::now();
     while update_connection(path)?.is_some() {
@@ -511,7 +496,7 @@ fn wait_for_service_exit(path: &std::path::Path, timeout: Duration) -> std::io::
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn service_peer_pid(client: &Client) -> std::io::Result<libc::pid_t> {
     use std::os::fd::{AsFd, AsRawFd};
 
@@ -544,7 +529,7 @@ fn service_peer_pid(client: &Client) -> std::io::Result<libc::pid_t> {
     Ok(peer.pid)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn service_pidfd(client: &Client) -> std::io::Result<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
 
@@ -558,7 +543,7 @@ fn service_pidfd(client: &Client) -> std::io::Result<std::os::fd::OwnedFd> {
     Ok(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(all(test, target_os = "linux"))]
 fn terminate_held_service(peer: &std::os::fd::OwnedFd) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
 

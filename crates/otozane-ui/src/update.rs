@@ -388,10 +388,12 @@ fn check(backend: &mut dyn Backend, state: &Mutex<State>, persist_check: &impl F
     }
 }
 
+#[cfg(target_os = "macos")]
 pub(crate) fn installation_lock() -> std::io::Result<std::fs::File> {
     lock_installation_in(&staging_dir())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn lock_installation_in(staging: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::fs::{File, TryLockError};
 

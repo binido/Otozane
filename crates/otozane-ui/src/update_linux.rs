@@ -38,13 +38,14 @@ pub enum Install {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     /// Show the hint and a link to the release page instead of an Update button.
-    Notify { hint: String },
+    Notify { asset: Option<String>, hint: String },
 }
 
 #[derive(Debug)]
 pub enum Error {
     Version(String),
     Arch(String),
+    #[allow(dead_code)]
     NotInstallable(String),
 }
 
@@ -99,6 +100,7 @@ impl Install {
     }
 
     /// Short label for Settings, Updates.
+    #[allow(dead_code)]
     pub fn label(&self) -> String {
         match self {
             Install::Deb => "Debian package (apt)".to_owned(),
@@ -120,46 +122,57 @@ impl Install {
         arch: Result<(&'static str, &'static str), Error>,
     ) -> Result<Action, Error> {
         let version = release_version(version)?;
-        let hint = match self {
+        let (asset, hint) = match self {
             Install::Deb => {
                 let (_, deb_arch) = arch?;
                 let asset = format!("otozane_{version}-1_{deb_arch}.deb");
-                format!(
-                    "Download {asset} from the GitHub release page and install it with: \
-                     sudo apt install ./{asset}, then restart Otozane."
-                )
+                let hint = format!(
+                    "Stop the audio service (systemctl --user stop otozane.service, or ensure otozaned has exited), \
+                     download {asset} from the GitHub release page, install it with: \
+                     sudo apt install ./{asset}, then start Otozane and start the audio service afterward."
+                );
+                (Some(asset), hint)
             }
             Install::Rpm => {
                 let (arch, _) = arch?;
                 let asset = format!("otozane-{version}-1.{arch}.rpm");
-                format!(
-                    "Download {asset} from the GitHub release page and install it with: \
-                     sudo dnf install ./{asset} (or sudo zypper install ./{asset}), then restart Otozane."
-                )
+                let hint = format!(
+                    "Stop the audio service (systemctl --user stop otozane.service, or ensure otozaned has exited), \
+                     download {asset} from the GitHub release page, install it with: \
+                     sudo dnf install ./{asset} (or sudo zypper install ./{asset}), then start Otozane and start the audio service afterward."
+                );
+                (Some(asset), hint)
             }
-            Install::Arch => ARCH_HINT.to_owned(),
+            Install::Arch => (None, ARCH_HINT.to_owned()),
             Install::User { prefix } => {
                 let (arch, _) = arch?;
                 let asset = format!("otozane-v{version}-linux-{arch}.tar.gz");
-                format!(
-                    "Stop the audio service (systemctl --user stop otozane.service, or stop it from Otozane), \
+                let quoted_prefix = shell_quote(&prefix.display().to_string());
+                let hint = format!(
+                    "Stop the audio service (systemctl --user stop otozane.service, or ensure otozaned has exited), \
                      download and extract {asset} from the GitHub release page, enter the extracted directory, \
-                     run ./install.sh (with --prefix {} if non-default), then start Otozane and start the audio service afterward.",
-                    prefix.display()
-                )
+                     run ./install.sh --prefix {quoted_prefix}, then start Otozane and start the audio service afterward."
+                );
+                (Some(asset), hint)
             }
-            Install::Unknown => UNKNOWN_HINT.to_owned(),
+            Install::Unknown => (None, UNKNOWN_HINT.to_owned()),
         };
-        Ok(Action::Notify { hint })
+        Ok(Action::Notify { asset, hint })
     }
 }
 
+fn shell_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
 /// Disabled in Otozane 1.0; fails closed without modifying the system or files.
+#[allow(dead_code)]
 pub fn install(install: &Install, _version: &str, _staged: &Path) -> Result<(), Error> {
     Err(Error::NotInstallable(install.label()))
 }
 
 /// Disabled in Otozane 1.0; fails closed without restarting services or processes.
+#[allow(dead_code)]
 pub fn restart() -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
@@ -279,10 +292,32 @@ mod tests {
             (Install::Unknown, "GitHub release page".to_owned()),
         ];
         for (install, expected) in cases {
-            let Action::Notify { hint } = install.action("0.6.0").unwrap();
+            let Action::Notify { hint, .. } = install.action("0.6.0").unwrap();
             assert!(hint.contains(&expected), "{install:?}: {hint}");
-            assert_eq!(install.action("v0.6.0").unwrap(), Action::Notify { hint });
+            assert_eq!(
+                install.action("v0.6.0").unwrap(),
+                install.action("0.6.0").unwrap()
+            );
         }
+    }
+
+    #[test]
+    fn user_prefix_with_spaces_is_shell_quoted() {
+        let Some((arch, _)) = host_asset_arch() else {
+            return;
+        };
+        let install = Install::User {
+            prefix: PathBuf::from("/home/user/My Apps/oto'zane"),
+        };
+        let Action::Notify { asset, hint } = install.action("0.6.0").unwrap();
+        assert_eq!(
+            asset.as_deref(),
+            Some(format!("otozane-v0.6.0-linux-{arch}.tar.gz").as_str())
+        );
+        assert!(
+            hint.contains("--prefix '/home/user/My Apps/oto'\\''zane'"),
+            "{hint}"
+        );
     }
 
     #[test]
