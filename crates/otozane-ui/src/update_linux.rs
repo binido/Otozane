@@ -16,8 +16,7 @@ pub const RELEASES_URL: &str = "https://github.com/binido/Otozane/releases/lates
 const ARCH_HINT: &str = "Installed from the AUR as otozane-bin. Update with your AUR \
 helper, for example: yay -S otozane-bin, or paru -S otozane-bin (or makepkg -si with the \
 release PKGBUILD), then restart Otozane.";
-const UNKNOWN_HINT: &str =
-    "This installation method cannot be updated from the app. Download the latest release from the GitHub release page.";
+const UNKNOWN_HINT: &str = "This installation method cannot be updated from the app. Download the latest release from the GitHub release page.";
 
 /// How this copy of Otozane was installed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -385,7 +384,13 @@ mod tests {
         }
         for install in [Install::Arch, Install::Unknown] {
             assert!(matches!(
-                install.action_for("0.6.0", unsupported.as_ref().map(|&v| v).map_err(|_| Error::Arch("riscv64".into()))),
+                install.action_for(
+                    "0.6.0",
+                    unsupported
+                        .as_ref()
+                        .map(|&v| v)
+                        .map_err(|_| Error::Arch("riscv64".into()))
+                ),
                 Ok(Action::Notify { .. })
             ));
         }

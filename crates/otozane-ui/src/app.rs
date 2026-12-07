@@ -1248,12 +1248,7 @@ impl App {
         });
     }
 
-    fn release_section(
-        &mut self,
-        ui: &mut Ui,
-        p: &theme::Palette,
-        release: &update::Release,
-    ) {
+    fn release_section(&mut self, ui: &mut Ui, p: &theme::Palette, release: &update::Release) {
         widgets::divider(ui);
         ui.add_space(6.0);
         ui.horizontal(|ui| {
@@ -1657,7 +1652,8 @@ mod tests {
         }
 
         let ctx = egui::Context::default();
-        let updater = update::Updater::spawn(Box::new(NoopBackend), update::Prefs::default(), |_| {});
+        let updater =
+            update::Updater::spawn(Box::new(NoopBackend), update::Prefs::default(), |_| {});
         let mut app = App {
             client: ServiceClient::spawn(ctx.clone(), false),
             update_state: update::State {
