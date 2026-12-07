@@ -397,25 +397,7 @@ fn update_connection(path: &std::path::Path) -> std::io::Result<Option<Client>> 
     }
 }
 
-pub fn service_is_running() -> std::io::Result<bool> {
-    let Some(mut client) = update_connection(&otozane_core::protocol::socket_path())? else {
-        return Ok(false);
-    };
-    match client.request(&Request::Status)? {
-        Response::Status(_) => Ok(true),
-        Response::Stopped => Ok(false),
-        response => Err(std::io::Error::other(format!(
-            "Unexpected service status: {response:?}"
-        ))),
-    }
-}
-
-pub fn stop_for_update(
-    stop_supervisor: impl FnOnce() -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    stop_for_update_at(&otozane_core::protocol::socket_path(), stop_supervisor)
-}
-
+#[cfg(all(test, target_os = "linux"))]
 fn stop_for_update_at(
     path: &std::path::Path,
     stop_supervisor: impl FnOnce() -> std::io::Result<()>,
@@ -445,14 +427,6 @@ fn stop_for_update_at(
         return wait_for_service_exit(path, Duration::from_secs(2));
     }
     exited
-}
-
-pub fn wait_for_service_start() -> std::io::Result<()> {
-    wait_for_service_at(
-        &otozane_core::protocol::socket_path(),
-        Duration::from_secs(4),
-        |_, _| Ok(()),
-    )
 }
 
 pub(crate) fn wait_for_updated_service(
@@ -608,18 +582,6 @@ fn terminate_held_service(peer: &std::os::fd::OwnedFd) -> std::io::Result<()> {
             Err(error)
         }
     }
-}
-
-pub fn restore_after_update_error(was_running: bool, error: String) -> String {
-    if was_running
-        && !matches!(service_is_running(), Ok(true))
-        && let Err(restore) = start_service().and_then(|()| wait_for_service_start())
-    {
-        return format!(
-            "{error} Could not restore the audio service: {restore}. Use Start service after resolving the error."
-        );
-    }
-    error
 }
 
 pub fn stop_on_close_enabled() -> bool {

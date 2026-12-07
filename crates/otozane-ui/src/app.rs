@@ -88,10 +88,6 @@ pub struct App {
     update_state: update::State,
     #[cfg(target_os = "macos")]
     last_update_failure: Option<String>,
-    /// The user confirmed the restart that finishes a staged update.
-    confirm_restart: bool,
-    /// The update is installed and the window is closing for the handoff.
-    restarting: bool,
     /// Last release version announced with a toast.
     seen_release: Option<String>,
     /// The installed virtual microphone driver came from another build.
@@ -157,8 +153,6 @@ impl App {
             client: ServiceClient::spawn(cc.egui_ctx.clone(), stop_on_close),
             update_state: updates.snapshot(),
             updates,
-            confirm_restart: false,
-            restarting: false,
             seen_release: None,
             #[cfg(target_os = "macos")]
             driver_needs_reinstall: crate::update_macos::driver_state().needs_reinstall,
@@ -255,7 +249,7 @@ impl App {
         }
     }
 
-    /// Announces a new release and closes the window after a successful handoff.
+    /// Announces a new release and opens Settings when requested.
     fn poll_updates(&mut self, ctx: &egui::Context) {
         let state = self.updates.snapshot();
         if state.phase == update::Phase::Available
@@ -278,14 +272,6 @@ impl App {
         if update::take_open_settings() {
             self.page = Page::Settings;
             ctx.request_repaint();
-        }
-        if state.phase == update::Phase::Restarting && !self.restarting {
-            self.restarting = true;
-            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        } else if state.phase == update::Phase::Applying
-            && ctx.input(|i| i.viewport().close_requested())
-        {
-            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.update_state = state;
     }
@@ -1238,7 +1224,7 @@ impl App {
                 self.error_row(ui, &p, message);
             }
             match &st.release {
-                Some(release) => self.release_section(ui, &p, &st, release),
+                Some(release) => self.release_section(ui, &p, release),
                 None => match &phase {
                     update::Phase::UpToDate => {
                         ui.add_space(6.0);
@@ -1266,7 +1252,6 @@ impl App {
         &mut self,
         ui: &mut Ui,
         p: &theme::Palette,
-        st: &update::State,
         release: &update::Release,
     ) {
         widgets::divider(ui);
@@ -1291,103 +1276,23 @@ impl App {
                 });
         }
         ui.add_space(8.0);
-        match &release.action {
+        let hint = match &release.action {
+            update::Action::ReleasePage { hint } => hint.as_str(),
             update::Action::Update => {
-                self.update_actions(ui, release, &st.phase);
-                if widgets::link(ui, "Release notes on GitHub").clicked()
-                    && let Err(e) = update::open_page(&release.page_url)
-                {
-                    self.toast_error(format!("Could not open the release page: {e}"));
-                }
+                "In-app updates are disabled in Otozane 1.0. Download the latest release from GitHub:"
             }
-            update::Action::ReleasePage { hint } => {
-                ui.label(RichText::new(hint).small().weak());
-                ui.add_space(4.0);
-                if ui
-                    .add(widgets::primary(
-                        ui,
-                        icon_text(icons::ARROW_UP, "Open release page"),
-                    ))
-                    .clicked()
-                    && let Err(e) = update::open_page(&release.page_url)
-                {
-                    self.toast_error(format!("Could not open the release page: {e}"));
-                }
-            }
-        }
-    }
-
-    fn update_actions(&mut self, ui: &mut Ui, release: &update::Release, phase: &update::Phase) {
-        let p = theme::current(ui.ctx());
-        match phase {
-            update::Phase::Available => {
-                if ui
-                    .add(widgets::primary(
-                        ui,
-                        icon_text(icons::DOWNLOAD, &format!("Update to {}", release.version)),
-                    ))
-                    .clicked()
-                {
-                    self.confirm_restart = false;
-                    self.updates.stage(release);
-                }
-            }
-            update::Phase::Staging => self.working(ui, "Downloading and checking the file..."),
-            update::Phase::Applying => self.working(ui, "Installing..."),
-            update::Phase::Restarting => self.working(ui, "Restarting Otozane..."),
-            update::Phase::Ready if !self.confirm_restart => {
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(widgets::primary(
-                            ui,
-                            icon_text(icons::REFRESH_CW, "Restart and update"),
-                        ))
-                        .clicked()
-                    {
-                        self.confirm_restart = true;
-                    }
-                    if widgets::link(ui, "Discard download").clicked() {
-                        self.updates.discard();
-                    }
-                });
-            }
-            update::Phase::Ready => {
-                let hint = if self.processing_now() {
-                    "Audio is processing now. It stops for a few seconds while Otozane restarts."
-                } else {
-                    "Audio stops for a few seconds while Otozane restarts."
-                };
-                ui.label(RichText::new(hint).small().weak());
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(widgets::primary(
-                            ui,
-                            icon_text(icons::REFRESH_CW, "Restart now"),
-                        ))
-                        .clicked()
-                    {
-                        self.confirm_restart = false;
-                        self.updates.apply();
-                    }
-                    if widgets::link(ui, "Later").clicked() {
-                        self.confirm_restart = false;
-                    }
-                });
-            }
-            update::Phase::RestartFailed(message) => {
-                self.error_row(ui, &p, message);
-                if ui.add(widgets::tonal(ui, "Retry restart")).clicked() {
-                    self.updates.retry_restart();
-                }
-            }
-            update::Phase::Failed(message) => {
-                self.error_row(ui, &p, message);
-                if ui.add(widgets::tonal(ui, "Try again")).clicked() {
-                    self.updates.stage(release);
-                }
-            }
-            _ => {}
+        };
+        ui.label(RichText::new(hint).small().weak());
+        ui.add_space(4.0);
+        if ui
+            .add(widgets::primary(
+                ui,
+                icon_text(icons::ARROW_UP, "Open release page"),
+            ))
+            .clicked()
+            && let Err(e) = update::open_page(&release.page_url)
+        {
+            self.toast_error(format!("Could not open the release page: {e}"));
         }
     }
 
@@ -1438,20 +1343,6 @@ impl App {
         });
         self.updates
             .set_schedule(prefs.check_automatically, prefs.interval);
-    }
-
-    fn processing_now(&self) -> bool {
-        self.status.as_ref().is_some_and(|s| {
-            s.processing_enabled && !s.muted && matches!(s.capture, CaptureState::Running(_))
-        })
-    }
-
-    fn working(&self, ui: &mut Ui, text: &str) {
-        let p = theme::current(ui.ctx());
-        ui.horizontal(|ui| {
-            ui.label(icon(icons::LOADER_CIRCLE, 15.0).color(p.text_weak));
-            ui.label(RichText::new(text).small().weak());
-        });
     }
 
     fn error_row(&self, ui: &mut Ui, p: &theme::Palette, message: &str) {
