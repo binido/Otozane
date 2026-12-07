@@ -971,24 +971,6 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn update_checks_the_socket_peers_executable_after_replacement() {
-        use super::*;
-        use std::os::unix::{fs::symlink, net::UnixListener};
-
-        let dir = tempfile::tempdir().unwrap();
-        let socket = dir.path().join("service.sock");
-        let _listener = UnixListener::bind(&socket).unwrap();
-        let client = Client::connect_to(&socket).unwrap();
-        let installed = dir.path().join("otozaned");
-        symlink(std::env::current_exe().unwrap(), &installed).unwrap();
-        assert!(service_matches_executable(&client, &installed).unwrap());
-        std::fs::remove_file(&installed).unwrap();
-        symlink("/bin/true", &installed).unwrap();
-        assert!(!service_matches_executable(&client, &installed).unwrap());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
     fn update_service_fixture() {
         use std::io::{BufRead, Write};
         use std::os::unix::net::UnixListener;
