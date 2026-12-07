@@ -42,14 +42,22 @@ install_files() (
 
   rollback_and_cleanup() {
     local rc=$?
-    local i
-    if [[ $rc -ne 0 && $committed -eq 0 ]]; then
+    local i rollback_failed=0
+    if [[ $committed -eq 0 ]]; then
       for ((i = ${#placed[@]} - 1; i >= 0; i--)); do
-        rm -rf "${placed[i]}" || true
+        if [[ -e "${placed[i]}" || -L "${placed[i]}" ]]; then
+          rm -rf "${placed[i]}" || rollback_failed=1
+        fi
       done
       for ((i = ${#bak_dst[@]} - 1; i >= 0; i--)); do
-        mv "${bak_src[i]}" "${bak_dst[i]}" || true
+        if [[ -e "${bak_src[i]}" || -L "${bak_src[i]}" ]]; then
+          mv "${bak_src[i]}" "${bak_dst[i]}" || rollback_failed=1
+        fi
       done
+    fi
+    if [[ $rollback_failed -ne 0 ]]; then
+      echo "otozane install: rollback failed; backup files preserved in $work" >&2
+      return 1
     fi
     rm -rf "$work" || true
     return "$rc"
@@ -81,13 +89,13 @@ install_files() (
     if [[ -e "$dst" || -L "$dst" ]]; then
       mkdir -p "$backup"
       bak="$backup/$idx"
-      mv "$dst" "$bak"
       bak_dst+=("$dst")
       bak_src+=("$bak")
       idx=$((idx + 1))
+      mv "$dst" "$bak"
     fi
-    mv "$stage/$rel" "$dst"
     placed+=("$dst")
+    mv "$stage/$rel" "$dst"
   done
 
   committed=1
