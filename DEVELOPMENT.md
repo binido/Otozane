@@ -171,9 +171,10 @@ The flag makes missing Hush, ysfx, or DPF fixtures fail the corresponding
 checks. The separate Linux LSP test needs `lsp-plugins.vst3` at
 `/usr/lib/vst3/lsp-plugins.vst3`.
 
-The [PR workflow](.github/workflows/release.yml) builds and tests Linux x86_64,
-Linux aarch64, and macOS arm64. Its `PR checks` job requires every platform
-result to succeed. Linux runs the headless PipeWire smoke check. For macOS
+The [PR workflow](.github/workflows/release.yml) runs debug lint and unit tests on
+Linux x86_64 and macOS arm64. Its `PR checks` job requires both platform
+results to succeed. Tag builds run the full release build, packaging, native
+VST3 fixtures, and the headless PipeWire smoke check. For macOS
 routing work, exercise the installed HAL driver, input permissions, and a real
 recording. Check device reconnect and record across stop-on-close when the
 change affects those transitions. Record the build or package checksum, OS,
@@ -226,10 +227,10 @@ The UI picks up parameters from the specs.
 3. Tag `vX.Y.Z` and push the branch and the tag.
 
 The `publish` job in `.github/workflows/release.yml` runs
-`scripts/publish-release.py prepare` to validate the seven built platform
-packages (Linux `x86_64` and `aarch64` `.tar.gz`/`.deb`/`.rpm`, plus macOS
-`arm64` `.dmg`) and generate `PKGBUILD` and `SHA256SUMS`, then runs
-`scripts/publish-release.py publish` to stage all nine assets in a draft
+`scripts/publish-release.py prepare` to validate the four built platform
+packages (Linux `x86_64` `.tar.gz`/`.deb`/`.rpm`, plus macOS `arm64` `.dmg`)
+and generate `PKGBUILD` and `SHA256SUMS`, then runs
+`scripts/publish-release.py publish` to stage all six assets in a draft
 release, skip already-verified assets on rerun, replace missing or mismatched
 draft assets, verify every remote asset against `SHA256SUMS`, and promote the
 draft. Rerunning against an already-published tag verifies the published assets

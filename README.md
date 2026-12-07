@@ -151,7 +151,7 @@ restart interrupts audio, so wait until your call ends before choosing
 
 The installer selects a package from the latest
 [release](https://github.com/binido/Otozane/releases/latest). Supported
-architectures: x86_64, aarch64.
+architecture: x86_64.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/binido/Otozane/main/scripts/install.sh | bash
