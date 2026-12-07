@@ -56,13 +56,10 @@ def parse_version_from_tag(tag: str) -> str:
 
 def expected_platform_assets(version: str) -> tuple[str, ...]:
     return (
-        f"otozane-{version}-1.aarch64.rpm",
         f"otozane-{version}-1.x86_64.rpm",
-        f"otozane-v{version}-linux-aarch64.tar.gz",
         f"otozane-v{version}-linux-x86_64.tar.gz",
         f"otozane-v{version}-macos-arm64.dmg",
         f"otozane_{version}-1_amd64.deb",
-        f"otozane_{version}-1_arm64.deb",
     )
 
 
@@ -111,7 +108,6 @@ def render_pkgbuild(
     template_path: Path,
     version: str,
     x86_64_sha256: str,
-    aarch64_sha256: str,
 ) -> str:
     if not template_path.is_file():
         raise ReleaseError(f"PKGBUILD template not found: {template_path}")
@@ -119,9 +115,8 @@ def render_pkgbuild(
         template_path.read_text(encoding="utf-8")
         .replace("@VERSION@", version)
         .replace("@X86_64_SHA256@", x86_64_sha256)
-        .replace("@AARCH64_SHA256@", aarch64_sha256)
     )
-    verify_pkgbuild_content(rendered, version, x86_64_sha256, aarch64_sha256)
+    verify_pkgbuild_content(rendered, version, x86_64_sha256)
     return rendered
 
 
@@ -129,7 +124,6 @@ def verify_pkgbuild_content(
     content: str,
     version: str,
     x86_64_sha256: str,
-    aarch64_sha256: str,
 ) -> None:
     leftover = PLACEHOLDER_RE.findall(content)
     if leftover:
@@ -137,7 +131,6 @@ def verify_pkgbuild_content(
     required_lines = (
         f"pkgver={version}",
         f"sha256sums_x86_64=('{x86_64_sha256}')",
-        f"sha256sums_aarch64=('{aarch64_sha256}')",
     )
     lines = set(content.splitlines())
     for required in required_lines:
@@ -170,11 +163,9 @@ def prepare_dist(tag: str, dist_dir: Path, pkgbuild_template: Path) -> dict[str,
         raise ReleaseError(f"Unexpected local files in {dist_dir}: {', '.join(unexpected)}")
 
     x86_64_name = f"otozane-v{version}-linux-x86_64.tar.gz"
-    aarch64_name = f"otozane-v{version}-linux-aarch64.tar.gz"
     x86_64_sha, _ = sha256_file(files[x86_64_name])
-    aarch64_sha, _ = sha256_file(files[aarch64_name])
 
-    pkgbuild_text = render_pkgbuild(pkgbuild_template, version, x86_64_sha, aarch64_sha)
+    pkgbuild_text = render_pkgbuild(pkgbuild_template, version, x86_64_sha)
     (dist_dir / PKGBUILD_ASSET).write_text(pkgbuild_text, encoding="utf-8")
 
     checksummed_names = expected_checksummed_assets(version)
@@ -224,9 +215,8 @@ def load_and_verify_local_dist(tag: str, dist_dir: Path) -> dict[str, LocalAsset
             )
 
     x86_64_name = f"otozane-v{version}-linux-x86_64.tar.gz"
-    aarch64_name = f"otozane-v{version}-linux-aarch64.tar.gz"
     pkgbuild_text = assets[PKGBUILD_ASSET].path.read_text(encoding="utf-8")
-    verify_pkgbuild_content(pkgbuild_text, version, assets[x86_64_name].sha256, assets[aarch64_name].sha256)
+    verify_pkgbuild_content(pkgbuild_text, version, assets[x86_64_name].sha256)
     return assets
 
 
@@ -466,12 +456,10 @@ def verify_remote_release(
         if name == PKGBUILD_ASSET:
             assert payload is not None
             x86_64_name = f"otozane-v{version}-linux-x86_64.tar.gz"
-            aarch64_name = f"otozane-v{version}-linux-aarch64.tar.gz"
             verify_pkgbuild_content(
                 payload.decode("utf-8"),
                 version,
                 remote_sums[x86_64_name],
-                remote_sums[aarch64_name],
             )
 
 

@@ -4,7 +4,7 @@ pkgname=otozane-bin
 pkgver=@VERSION@
 pkgrel=1
 pkgdesc='Real-time microphone processor for PipeWire'
-arch=('x86_64' 'aarch64')
+arch=('x86_64')
 url='https://github.com/binido/Otozane'
 license=('MIT')
 provides=("otozane=$pkgver")
@@ -17,9 +17,7 @@ optdepends=(
 )
 options=('!strip' '!debug')
 source_x86_64=("$url/releases/download/v$pkgver/otozane-v$pkgver-linux-x86_64.tar.gz")
-source_aarch64=("$url/releases/download/v$pkgver/otozane-v$pkgver-linux-aarch64.tar.gz")
 sha256sums_x86_64=('@X86_64_SHA256@')
-sha256sums_aarch64=('@AARCH64_SHA256@')
 
 package() {
   cp -a "$srcdir/otozane-v$pkgver-linux-$CARCH/usr" "$pkgdir/"
