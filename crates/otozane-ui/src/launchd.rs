@@ -55,6 +55,7 @@ fn launchctl(args: &[&str]) -> io::Result<()> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn snapshot_for_update(
     source: &Path,
     snapshot: &Path,

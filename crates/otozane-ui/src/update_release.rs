@@ -3,10 +3,16 @@
 
 use semver::Version;
 use serde::Deserialize;
+#[cfg(test)]
 use sha2::{Digest, Sha256};
+#[cfg(test)]
 use std::fs;
-use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::io::Read;
+#[cfg(test)]
+use std::io::Write;
+use std::path::Path;
+#[cfg(test)]
+use std::path::PathBuf;
 use std::time::Duration;
 
 pub const REPO: &str = "binido/Otozane";
@@ -14,10 +20,13 @@ pub const LATEST_RELEASE_URL: &str = "https://api.github.com/repos/binido/Otozan
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const RELEASE_LIMIT: u64 = 2 << 20;
+#[cfg(test)]
 const CHECKSUM_LIMIT: u64 = 1 << 20;
+#[cfg(test)]
 const ASSET_LIMIT: u64 = 512 << 20;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const METADATA_TIMEOUT: Duration = Duration::from_secs(30);
+#[cfg(test)]
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
 /// GitHub release metadata used by the update check.
@@ -63,6 +72,7 @@ pub trait Transport {
     fn get(&self, url: &str, limit: u64) -> Result<Response, UpdateError>;
 
     /// Streams a URL into `dest`. Writes nothing when the response is not successful.
+    #[allow(dead_code)]
     fn download(&self, url: &str, dest: &Path, limit: u64) -> Result<Response, UpdateError>;
 }
 
@@ -133,24 +143,31 @@ impl Transport for HttpTransport {
         Ok(reply)
     }
 
-    fn download(&self, url: &str, dest: &Path, limit: u64) -> Result<Response, UpdateError> {
-        let resp = self.request(url, DOWNLOAD_TIMEOUT)?;
-        let reply = response_head(&resp, false);
-        if !is_success(reply.status) {
-            return Ok(reply);
+    fn download(&self, _url: &str, _dest: &Path, _limit: u64) -> Result<Response, UpdateError> {
+        #[cfg(test)]
+        {
+            let resp = self.request(_url, DOWNLOAD_TIMEOUT)?;
+            let reply = response_head(&resp, false);
+            if !is_success(reply.status) {
+                return Ok(reply);
+            }
+            if resp.content_length().is_some_and(|n| n > _limit) {
+                return Err(UpdateError::SizeLimit {
+                    url: _url.to_string(),
+                    limit: _limit,
+                });
+            }
+            let result = write_body(resp, _dest, _limit, _url);
+            if result.is_err() {
+                let _ = fs::remove_file(_dest);
+            }
+            result?;
+            Ok(reply)
         }
-        if resp.content_length().is_some_and(|n| n > limit) {
-            return Err(UpdateError::SizeLimit {
-                url: url.to_string(),
-                limit,
-            });
-        }
-        let result = write_body(resp, dest, limit, url);
-        if result.is_err() {
-            let _ = fs::remove_file(dest);
-        }
-        result?;
-        Ok(reply)
+        #[cfg(not(test))]
+        Err(UpdateError::Network(
+            "In-app update downloads are disabled in Otozane 1.0.".into(),
+        ))
     }
 }
 
@@ -190,6 +207,7 @@ pub fn check(
 ///
 /// The returned path is final only after the checksum matches. A failed download leaves no file in
 /// `staging` and never writes outside it.
+#[cfg(test)]
 pub fn download_verified(
     transport: &dyn Transport,
     release: &Release,
@@ -293,8 +311,10 @@ pub enum UpdateError {
     /// The release has no asset with the requested exact name.
     AssetNotFound { name: String },
     /// `SHA256SUMS` has no entry for the requested asset.
+    #[allow(dead_code)]
     ChecksumMissing { name: String },
     /// The downloaded asset does not match `SHA256SUMS`.
+    #[allow(dead_code)]
     ChecksumMismatch {
         name: String,
         expected: String,
@@ -307,6 +327,7 @@ pub enum UpdateError {
     /// The asset name is not a plain file name.
     InvalidAssetName { name: String },
     /// A local file operation failed.
+    #[allow(dead_code)]
     Io(std::io::Error),
 }
 
@@ -422,6 +443,7 @@ fn response_head(resp: &reqwest::blocking::Response, api: bool) -> Response {
     }
 }
 
+#[cfg(test)]
 fn write_body(
     mut reader: impl Read,
     dest: &Path,
@@ -450,6 +472,7 @@ fn write_body(
     file.flush().map_err(UpdateError::Io)
 }
 
+#[cfg(test)]
 fn sha256_file(path: &Path) -> Result<String, UpdateError> {
     let mut file = fs::File::open(path).map_err(UpdateError::Io)?;
     let mut hasher = Sha256::new();
@@ -461,6 +484,7 @@ fn sha256_file(path: &Path) -> Result<String, UpdateError> {
         .collect())
 }
 
+#[cfg(test)]
 fn checksum_for(sums: &str, name: &str) -> Option<String> {
     for line in sums.lines() {
         let mut parts = line.split_whitespace();
@@ -480,7 +504,9 @@ mod tests {
     use super::*;
 
     const RELEASE_JSON: &str = include_str!("../tests/fixtures/release_latest.json");
+    const RELEASE_NO_SUMS_JSON: &str = include_str!("../tests/fixtures/release_without_sums.json");
     const SUMS: &str = include_str!("../tests/fixtures/SHA256SUMS");
+    const BAD_SUMS: &str = include_str!("../tests/fixtures/SHA256SUMS.mismatch");
     const DMG: &[u8] = b"fake dmg payload\n";
 
     struct Fixture {
@@ -750,5 +776,49 @@ mod tests {
         let fixture = Fixture::new(SUMS);
         let result = download_verified(&fixture, &release, &name, dir.path());
         assert!(matches!(result, Err(UpdateError::InsecureUrl { .. })));
+    }
+
+    #[test]
+    fn verification_failed_and_unverified_fixtures_fail_closed() {
+        let staging = tempfile::tempdir().unwrap();
+        let bad_fixture = Fixture::new(BAD_SUMS);
+        assert!(matches!(
+            download_verified(
+                &bad_fixture,
+                &release(),
+                "otozane-v0.6.0-macos-arm64.dmg",
+                staging.path()
+            ),
+            Err(UpdateError::ChecksumMismatch { .. })
+        ));
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+
+        let no_sums_release = parse_release(RELEASE_NO_SUMS_JSON.as_bytes()).unwrap();
+        let ok_fixture = Fixture::new(SUMS);
+        assert!(matches!(
+            download_verified(
+                &ok_fixture,
+                &no_sums_release,
+                "otozane-v0.6.0-macos-arm64.dmg",
+                staging.path()
+            ),
+            Err(UpdateError::AssetNotFound { ref name }) if name == "SHA256SUMS"
+        ));
+    }
+
+    #[test]
+    fn invalid_json_and_invalid_tag_return_structured_errors() {
+        let mut fixture = Fixture::new(SUMS);
+        fixture.release.body = b"{not json".to_vec();
+        assert!(matches!(
+            check(&fixture, "0.5.0"),
+            Err(UpdateError::InvalidResponse(_))
+        ));
+
+        fixture.release.body = br#"{"tag_name":"nightly","assets":[]}"#.to_vec();
+        assert!(matches!(
+            check(&fixture, "0.5.0"),
+            Err(UpdateError::InvalidVersion { .. })
+        ));
     }
 }
