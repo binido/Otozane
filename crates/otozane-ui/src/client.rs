@@ -452,7 +452,7 @@ fn stop_for_update_at(
     exited
 }
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(target_os = "macos")]
 pub(crate) fn wait_for_updated_service(
     verify: impl Fn(&Client, &Status) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
