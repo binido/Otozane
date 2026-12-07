@@ -262,11 +262,14 @@ mod tests {
     use crate::update_release::LATEST_RELEASE_URL;
 
     const RELEASE_JSON: &str = include_str!("../tests/fixtures/release_latest.json");
+    const RELEASE_NO_SUMS_JSON: &str =
+        include_str!("../tests/fixtures/release_without_sums.json");
 
     struct Fixture {
         offline: bool,
         status: u16,
         rate_limited: bool,
+        release_body: Vec<u8>,
         download_called: std::sync::atomic::AtomicBool,
     }
 
@@ -276,6 +279,7 @@ mod tests {
                 offline: false,
                 status: 200,
                 rate_limited: false,
+                release_body: RELEASE_JSON.as_bytes().to_vec(),
                 download_called: std::sync::atomic::AtomicBool::new(false),
             }
         }
@@ -288,7 +292,7 @@ mod tests {
             }
             if url == LATEST_RELEASE_URL {
                 let body = if self.status == 200 {
-                    RELEASE_JSON.as_bytes().to_vec()
+                    self.release_body.clone()
                 } else {
                     Vec::new()
                 };
@@ -406,5 +410,79 @@ mod tests {
         DownloadAttempt::reap_abandoned(staging.path()).unwrap();
         assert!(active.path().is_dir());
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn verified_and_unverified_releases_never_unlock_in_app_install() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let app_bin = sandbox.path().join("otozane");
+        let service_bin = sandbox.path().join("otozaned");
+        let profile = sandbox.path().join("profiles/default.toml");
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        fs::write(&app_bin, b"installed-app").unwrap();
+        fs::write(&service_bin, b"installed-service").unwrap();
+        fs::write(&profile, b"name = 'Default'\n").unwrap();
+
+        for body in [RELEASE_JSON, RELEASE_NO_SUMS_JSON] {
+            let mut fixture = Fixture::new();
+            fixture.release_body = body.as_bytes().to_vec();
+            let mut backend = Github::with_transport(fixture);
+            let found = backend.prepared("0.5.0").unwrap().unwrap();
+            assert!(matches!(found.action, Action::ReleasePage { .. }));
+            assert!(backend.stage(&found).is_err());
+            assert!(backend.apply().is_err());
+            assert!(backend.restart().is_err());
+            assert!(
+                !backend
+                    .transport
+                    .download_called
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            );
+        }
+
+        assert_eq!(fs::read(&app_bin).unwrap(), b"installed-app");
+        assert_eq!(fs::read(&service_bin).unwrap(), b"installed-service");
+        assert_eq!(fs::read(&profile).unwrap(), b"name = 'Default'\n");
+    }
+
+    #[test]
+    fn failed_checks_preserve_installed_files_and_report_actionable_errors() {
+        let sandbox = tempfile::tempdir().unwrap();
+        let app_bin = sandbox.path().join("otozane");
+        let profile = sandbox.path().join("profiles/default.toml");
+        fs::create_dir_all(profile.parent().unwrap()).unwrap();
+        fs::write(&app_bin, b"installed-app").unwrap();
+        fs::write(&profile, b"name = 'Default'\n").unwrap();
+
+        let mut http_err = Fixture::new();
+        http_err.status = 502;
+        let err = Github::with_transport(http_err)
+            .prepared("0.5.0")
+            .unwrap_err();
+        assert!(err.contains("HTTP 502"), "{err}");
+
+        let mut invalid_json = Fixture::new();
+        invalid_json.release_body = b"{invalid".to_vec();
+        let err = Github::with_transport(invalid_json)
+            .prepared("0.5.0")
+            .unwrap_err();
+        assert!(err.contains("Could not read the latest release"), "{err}");
+
+        assert_eq!(fs::read(&app_bin).unwrap(), b"installed-app");
+        assert_eq!(fs::read(&profile).unwrap(), b"name = 'Default'\n");
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_platform_select_always_returns_release_page() {
+        let release = crate::update_release::parse_release(RELEASE_JSON.as_bytes()).unwrap();
+        let mut platform = platform::Platform::new();
+        let action = platform.select("0.6.0", &release);
+        assert!(matches!(action, Action::ReleasePage { ref hint } if !hint.is_empty()));
+
+        let mut no_assets_release = release.clone();
+        no_assets_release.assets.clear();
+        let action = platform.select("0.6.0", &no_assets_release);
+        assert!(matches!(action, Action::ReleasePage { ref hint } if !hint.is_empty()));
     }
 }

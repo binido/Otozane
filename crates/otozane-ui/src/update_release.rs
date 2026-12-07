@@ -504,7 +504,10 @@ mod tests {
     use super::*;
 
     const RELEASE_JSON: &str = include_str!("../tests/fixtures/release_latest.json");
+    const RELEASE_NO_SUMS_JSON: &str =
+        include_str!("../tests/fixtures/release_without_sums.json");
     const SUMS: &str = include_str!("../tests/fixtures/SHA256SUMS");
+    const BAD_SUMS: &str = include_str!("../tests/fixtures/SHA256SUMS.mismatch");
     const DMG: &[u8] = b"fake dmg payload\n";
 
     struct Fixture {
@@ -774,5 +777,49 @@ mod tests {
         let fixture = Fixture::new(SUMS);
         let result = download_verified(&fixture, &release, &name, dir.path());
         assert!(matches!(result, Err(UpdateError::InsecureUrl { .. })));
+    }
+
+    #[test]
+    fn verification_failed_and_unverified_fixtures_fail_closed() {
+        let staging = tempfile::tempdir().unwrap();
+        let bad_fixture = Fixture::new(BAD_SUMS);
+        assert!(matches!(
+            download_verified(
+                &bad_fixture,
+                &release(),
+                "otozane-v0.6.0-macos-arm64.dmg",
+                staging.path()
+            ),
+            Err(UpdateError::ChecksumMismatch { .. })
+        ));
+        assert_eq!(fs::read_dir(staging.path()).unwrap().count(), 0);
+
+        let no_sums_release = parse_release(RELEASE_NO_SUMS_JSON.as_bytes()).unwrap();
+        let ok_fixture = Fixture::new(SUMS);
+        assert!(matches!(
+            download_verified(
+                &ok_fixture,
+                &no_sums_release,
+                "otozane-v0.6.0-macos-arm64.dmg",
+                staging.path()
+            ),
+            Err(UpdateError::AssetNotFound { ref name }) if name == "SHA256SUMS"
+        ));
+    }
+
+    #[test]
+    fn invalid_json_and_invalid_tag_return_structured_errors() {
+        let mut fixture = Fixture::new(SUMS);
+        fixture.release.body = b"{not json".to_vec();
+        assert!(matches!(
+            check(&fixture, "0.5.0"),
+            Err(UpdateError::InvalidResponse(_))
+        ));
+
+        fixture.release.body = br#"{"tag_name":"nightly","assets":[]}"#.to_vec();
+        assert!(matches!(
+            check(&fixture, "0.5.0"),
+            Err(UpdateError::InvalidVersion { .. })
+        ));
     }
 }
