@@ -129,20 +129,19 @@ authenticity.
 
 | Install | Release asset | Manual update |
 | --- | --- | --- |
-| macOS app in Applications | `otozane-vX-macos-arm64.dmg` | Download the latest DMG from the release page, replace `Otozane.app`, and reopen Otozane. If the virtual microphone driver changed, **Settings → Virtual microphone** offers a reinstall. |
-| Debian/Ubuntu package | `otozane_X-1_<arch>.deb` | Download the `.deb` from the release page and install with `sudo apt install ./otozane_X-1_<arch>.deb`, then restart Otozane. |
-| Fedora/openSUSE package | `otozane-X-1.<arch>.rpm` | Download the `.rpm` from the release page and install with `sudo dnf install ./otozane-X-1.<arch>.rpm` or `sudo zypper install ./otozane-X-1.<arch>.rpm`, then restart Otozane. |
-| Tarball in a prefix, `~/.local` by default | `otozane-vX-linux-<arch>.tar.gz` | Stop the audio service (`systemctl --user stop otozane.service` or stop it from Otozane), download and extract the `.tar.gz`, enter the extracted directory, run `./install.sh` (with `--prefix` if non-default), then start Otozane and start the audio service afterward. Failed `install.sh` swaps roll back to the previous version. |
-| Arch `otozane-bin` | `PKGBUILD` | Update with your AUR helper, for example `yay -S otozane-bin` or `paru -S otozane-bin` (or `makepkg -si` with the release `PKGBUILD`), then restart Otozane. |
+| macOS app in Applications | `otozane-vX-macos-arm64.dmg` | Stop the audio service from Otozane, download the latest DMG from the release page, replace `Otozane.app`, reopen Otozane, and start the audio service so the new `otozaned` runs. If the virtual microphone driver changed, **Settings → Virtual microphone** offers a reinstall. |
+| Debian/Ubuntu package | `otozane_X-1_<arch>.deb` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download the `.deb` from the release page, install with `sudo apt install ./otozane_X-1_<arch>.deb`, then start Otozane and start the audio service afterward. |
+| Fedora/openSUSE package | `otozane-X-1.<arch>.rpm` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download the `.rpm` from the release page, install with `sudo dnf install ./otozane-X-1.<arch>.rpm` or `sudo zypper install ./otozane-X-1.<arch>.rpm`, then start Otozane and start the audio service afterward. |
+| Tarball in a prefix, `~/.local` by default | `otozane-vX-linux-<arch>.tar.gz` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download and extract the `.tar.gz`, enter the extracted directory, run `./install.sh` (with `--prefix` if non-default), then start Otozane and start the audio service afterward. Failed `install.sh` swaps roll back to the previous version. |
+| Arch `otozane-bin` | `PKGBUILD` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), update with your AUR helper (for example `yay -S otozane-bin` or `paru -S otozane-bin`, or `makepkg -si` with the release `PKGBUILD`), then start Otozane and start the audio service afterward. |
 | Unknown or unsupported method | none | Use the **Open release page** link to download the matching release. |
 
 **Check automatically** looks for a new version while Otozane runs: every
 6 hours, 12 hours, 1 day (default) or 1 week. The setting and the last check
 time are saved in `ui.toml`, so a restart does not check again early. A found
 update is announced in the window and the tray or menu bar entry becomes
-**Update to X**. Installing and restarting require confirmation. A confirmed
-restart interrupts audio, so wait until your call ends before choosing
-**Restart now**.
+**Update to X**. **Open release page** opens the GitHub release in your
+browser so you can follow the manual update steps above when convenient.
 
 ## Install
 
