@@ -1655,7 +1655,7 @@ mod tests {
         let updater =
             update::Updater::spawn(Box::new(NoopBackend), update::Prefs::default(), |_| {});
         let mut app = App {
-            client: ServiceClient::spawn(ctx.clone(), false),
+            client: ServiceClient::disconnected(),
             update_state: update::State {
                 current_version: "0.5.0".into(),
                 phase: update::Phase::Available,
@@ -1718,5 +1718,40 @@ mod tests {
             });
         });
         out.textures_delta.clear();
+
+        let rendered: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        let joined = rendered.join("\n");
+        for expected in [
+            "Version 0.6.0 is available",
+            "Fixed audio routing.",
+            "Download the latest DMG from the GitHub release page.",
+            "Open release page",
+            "Version 0.6.1 is available",
+            "Security fix.",
+            "In-app updates are disabled in Otozane 1.0. Download the latest release from GitHub:",
+        ] {
+            assert!(
+                joined.contains(expected),
+                "missing expected UI text {expected:?} in:\n{joined}"
+            );
+        }
+        for forbidden in [
+            "Update to 0.6.0",
+            "Update to 0.6.1",
+            "Restart and update",
+            "Restart now",
+        ] {
+            assert!(
+                !joined.contains(forbidden),
+                "unexpected in-app install control {forbidden:?} in:\n{joined}"
+            );
+        }
     }
 }
