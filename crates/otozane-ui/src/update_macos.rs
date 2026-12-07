@@ -1,28 +1,19 @@
-//! In-app updates of the macOS app bundle.
+//! Update helpers for macOS app bundle detection and HAL driver checks.
 //!
-//! The updater downloads the release asset and checks it against `SHA256SUMS`
-//! before calling [`stage`]; this module trusts that check. It mounts the DMG,
-//! validates the app inside (identity, version, architecture, code signature),
-//! copies it out and prepares the replacement. [`Staged::restart`] then hands
-//! the swap to a small shell helper that waits for this process to exit,
-//! replaces the bundle, restores the old app if anything fails, restarts the
-//! launchd agent and opens Otozane again.
-//!
-//! The app is signed ad-hoc and not notarized. After the checksum and the
-//! bundle checks the quarantine flag is removed from the staged app, otherwise
-//! Gatekeeper would block the first launch. The clean-Mac checklist in
-//! `DEVELOPMENT.md` covers what still needs a manual check.
-//!
-//! The helper's log is `last-update.log` in the updates folder below the
-//! config directory.
+//! In Otozane 1.0, in-app macOS updates are disabled. Version checks and
+//! release notes remain active, and updates direct the user to download the
+//! latest DMG from the GitHub release page and replace `Otozane.app` manually.
+//! `driver_state()` remains active so `Settings -> Virtual microphone` detects
+//! when a manually upgraded app ships a newer HAL driver.
 
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const BUNDLE_ID: &str = "io.github.binido.otozane";
+#[allow(dead_code)]
+const MANUAL_UPDATE_ERROR: &str = "In-app updates are disabled in Otozane 1.0. Download the latest DMG from the GitHub release page, replace Otozane.app, and reopen Otozane.";
 
 /// The installed app, as detected from the running executable.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,202 +158,26 @@ fn driver_version(driver: &Path) -> Option<String> {
 }
 
 /// A validated app copy waiting for the current process to quit.
-#[derive(Debug)]
+///
+/// Retained so callers fail closed in Otozane 1.0.
+#[derive(Debug, Default)]
+#[allow(dead_code)]
 pub struct Staged {
-    version: String,
-    work: Option<tempfile::TempDir>,
-    target: PathBuf,
-    installed_version: String,
-    log: PathBuf,
-    failure: PathBuf,
+    _private: (),
 }
 
 impl Staged {
-    /// Starts the helper that swaps the bundle once this process exits.
+    /// Disabled in Otozane 1.0; fails closed without modifying the bundle or service.
+    #[allow(dead_code)]
     pub fn restart(&mut self) -> Result<(), String> {
-        use crate::client;
-        use std::os::unix::process::CommandExt;
-
-        let work = self
-            .work
-            .as_ref()
-            .ok_or("The update was already handed off.")?;
-        let lock = crate::update::installation_lock().map_err(|e| e.to_string())?;
-        if app_version(&self.target).as_ref() != Some(&self.installed_version) {
-            return Err("The installed bundle changed. Reopen Otozane to check again.".into());
-        }
-        let plist = crate::launchd::plist_path().map_err(|e| e.to_string())?;
-        let agent = crate::launchd::snapshot_for_update(
-            &plist,
-            &work.path().join("agent.plist"),
-            &self.target.join("Contents/MacOS/otozaned"),
-        )?;
-        for path in [&self.target, work.path(), &self.failure] {
-            if path.to_str().is_none() {
-                return Err("The update location contains an unsupported path.".into());
-            }
-        }
-        let was_running = client::service_is_running()
-            .map_err(|e| format!("Could not check the audio service status: {e}"))?;
-        let script = work.path().join("restart.sh");
-        let log = std::fs::File::create(&self.log)
-            .map_err(|e| format!("Could not open the update log: {e}"))?;
-        std::fs::write(
-            &script,
-            restart_script(
-                std::process::id(),
-                &self.target,
-                work.path(),
-                agent.as_deref(),
-                was_running,
-                &self.failure,
-                &self.version,
-            ),
-        )
-        .map_err(|e| format!("Could not write the update helper: {e}"))?;
-        let mut cmd = Command::new("/bin/sh");
-        // The helper holds the installation lock after this process exits.
-        cmd.arg(&script)
-            .stdin(lock)
-            .stderr(log.try_clone().map_err(|e| e.to_string())?)
-            .stdout(log)
-            .process_group(0);
-        let mut handoff = || {
-            client::stop_for_update(|| Ok(()))
-                .map_err(|e| format!("Could not stop the audio service: {e}"))?;
-            cmd.spawn()
-                .map_err(|e| format!("Could not start the update helper: {e}"))?;
-            Ok(())
-        };
-        handoff().map_err(|e| client::restore_after_update_error(was_running, e))?;
-        let _ = self.work.take().unwrap().keep();
-        Ok(())
+        Err(MANUAL_UPDATE_ERROR.into())
     }
 }
 
-/// Validates the app in the DMG and stages it beside the installed bundle.
-pub fn stage(dmg: &Path, bundle: &Bundle, version: &str) -> Result<Staged, String> {
-    stage_into(dmg, bundle, version, &crate::update::staging_dir())
-}
-
-fn stage_into(
-    dmg: &Path,
-    bundle: &Bundle,
-    version: &str,
-    updates: &Path,
-) -> Result<Staged, String> {
-    let expected = version.trim().strip_prefix('v').unwrap_or(version.trim());
-    let new = version_key(expected).ok_or_else(|| format!("Not a version: {version}"))?;
-    let current = version_key(&bundle.version)
-        .ok_or_else(|| format!("The installed version {} is not readable", bundle.version))?;
-    if new <= current {
-        return Err(format!(
-            "Otozane {expected} is not newer than the installed {}.",
-            bundle.version
-        ));
-    }
-    let parent = bundle
-        .app
-        .parent()
-        .ok_or("The installed app has no parent folder.")?;
-    let work = tempfile::Builder::new()
-        .prefix(".otozane-update-")
-        .tempdir_in(parent)
-        .map_err(|e| format!("Could not stage the new app beside the installed bundle: {e}"))?;
-    let app = work.path().join("staged.app");
-    let mount = TempDir::new("otozane-update-dmg")?;
-    {
-        let _mounted = Mount::attach(dmg, mount.path())?;
-        copy_app(&only_app(mount.path())?, &app)?;
-    }
-    validate_app(&app, expected)?;
-    strip_quarantine(&app)?;
-    Ok(Staged {
-        version: expected.to_string(),
-        work: Some(work),
-        target: bundle.app.clone(),
-        installed_version: bundle.version.clone(),
-        log: updates.join("last-update.log"),
-        failure: updates.join("last-update-error"),
-    })
-}
-
-fn only_app(mount: &Path) -> Result<PathBuf, String> {
-    let mut apps = Vec::new();
-    for entry in std::fs::read_dir(mount)
-        .map_err(|e| format!("Could not read the DMG: {e}"))?
-        .flatten()
-    {
-        let path = entry.path();
-        if path.extension() == Some(OsStr::new("app")) {
-            apps.push(path);
-        }
-    }
-    match apps.len() {
-        1 => Ok(apps.remove(0)),
-        0 => Err("The DMG has no app in it.".into()),
-        _ => Err("The DMG has more than one app in it.".into()),
-    }
-}
-
-fn copy_app(src: &Path, dst: &Path) -> Result<(), String> {
-    let mut cmd = Command::new("/usr/bin/ditto");
-    cmd.arg("--norsrc").arg(src).arg(dst);
-    run(&mut cmd, "copy the app out of the DMG")?;
-    Ok(())
-}
-
-fn validate_app(app: &Path, expected: &str) -> Result<(), String> {
-    let text = std::fs::read_to_string(app.join("Contents/Info.plist"))
-        .map_err(|e| format!("The new app has no Info.plist: {e}"))?;
-    if plist_value(&text, "CFBundleIdentifier").as_deref() != Some(BUNDLE_ID) {
-        return Err("The DMG contains a different app.".into());
-    }
-    let version = plist_value(&text, "CFBundleShortVersionString")
-        .ok_or("The new app has no version in its Info.plist.")?;
-    if version_key(&version) != version_key(expected) {
-        return Err(format!(
-            "The DMG contains Otozane {version}, expected {expected}."
-        ));
-    }
-    if plist_value(&text, "CFBundleExecutable").as_deref() != Some("otozane") {
-        return Err("The new app has an unexpected bundle executable.".into());
-    }
-    for executable in ["otozane", "otozaned"] {
-        let path = app.join("Contents/MacOS").join(executable);
-        let meta = std::fs::metadata(&path)
-            .map_err(|e| format!("The new app is missing {executable}: {e}"))?;
-        if !meta.is_file() || meta.permissions().mode() & 0o111 == 0 || !is_arm64(&path) {
-            return Err(format!(
-                "The new app has no runnable Apple Silicon {executable}."
-            ));
-        }
-    }
-    let mut cmd = Command::new("/usr/bin/codesign");
-    cmd.args(["--verify", "--deep", "--strict"]).arg(app);
-    run(&mut cmd, "verify the new app's signature")?;
-    Ok(())
-}
-
-/// Package verification precedes quarantine removal for the ad-hoc signed bundle.
-fn strip_quarantine(app: &Path) -> Result<(), String> {
-    const ATTR: &str = "com.apple.quarantine";
-    let _ = Command::new("/usr/bin/xattr")
-        .args(["-drs", ATTR])
-        .arg(app)
-        .output()
-        .map_err(|e| format!("Could not remove the update's quarantine attribute: {e}"))?;
-    let names = run(
-        Command::new("/usr/bin/xattr").arg("-rs").arg(app),
-        "check the update's quarantine attributes",
-    )?;
-    if names
-        .lines()
-        .any(|line| line.ends_with(": com.apple.quarantine") || line == ATTR)
-    {
-        return Err("The staged update is still quarantined.".into());
-    }
-    Ok(())
+/// Disabled in Otozane 1.0; fails closed without mounting, copying, or mutating files.
+#[allow(dead_code)]
+pub fn stage(_dmg: &Path, _bundle: &Bundle, _version: &str) -> Result<Staged, String> {
+    Err(MANUAL_UPDATE_ERROR.into())
 }
 
 pub(crate) fn is_arm64(exe: &Path) -> bool {
@@ -377,78 +192,6 @@ pub(crate) fn is_arm64(exe: &Path) -> bool {
         && String::from_utf8_lossy(&out.stdout)
             .split_whitespace()
             .any(|arch| arch.starts_with("arm64"))
-}
-
-fn run(cmd: &mut Command, what: &str) -> Result<String, String> {
-    let out = cmd.output().map_err(|e| format!("Could not {what}: {e}"))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).into_owned())
-    } else {
-        Err(format!(
-            "Could not {what}: {}",
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
-}
-
-/// Mounts the DMG read-only and detaches it again when dropped.
-struct Mount {
-    point: PathBuf,
-}
-
-impl Mount {
-    fn attach(dmg: &Path, point: &Path) -> Result<Self, String> {
-        let mut cmd = Command::new("/usr/bin/hdiutil");
-        cmd.args([
-            "attach",
-            "-readonly",
-            "-nobrowse",
-            "-noautoopen",
-            "-mountpoint",
-        ])
-        .arg(point)
-        .arg(dmg);
-        run(&mut cmd, "open the update DMG")?;
-        Ok(Self {
-            point: point.to_path_buf(),
-        })
-    }
-}
-
-impl Drop for Mount {
-    fn drop(&mut self) {
-        let _ = Command::new("/usr/bin/hdiutil")
-            .args(["detach", "-force"])
-            .arg(&self.point)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(tag: &str) -> Result<Self, String> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default();
-        let path = std::env::temp_dir().join(format!("{tag}-{}-{nanos}", std::process::id()));
-        std::fs::create_dir(&path)
-            .map_err(|e| format!("Could not create a temporary folder: {e}"))?;
-        Ok(Self(path))
-    }
-
-    fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 fn bundle_id(app: &Path) -> Option<String> {
@@ -519,178 +262,36 @@ fn take_failure_in(updates: &Path) -> Option<String> {
     ))
 }
 
-fn restart_script(
-    pid: u32,
-    target: &Path,
-    work: &Path,
-    plist: Option<&Path>,
-    was_running: bool,
-    failure: &Path,
-    version: &str,
-) -> String {
-    let quote = |p: &Path| crate::driver::shell_quote(&p.to_string_lossy());
-    format!(
-        r#"#!/bin/sh
-target={}
-work={}
-plist={}
-was_running={}
-failure={}
-version={}
-domain="gui/$(id -u)"
-job="$domain/{label}"
-backup="$work/backup.app"
-service_pid=
-service_mode=detached
-[ -z "$plist" ] || service_mode=agent
-
-stop_agent() {{
-    # Status 113 from launchctl print means the service is absent.
-    bootout_status=0
-    launchctl bootout "$job" || bootout_status=$?
-    attempts=0
-    while [ "$attempts" -lt 20 ]; do
-        print_status=0
-        launchctl print "$job" >/dev/null 2>&1 || print_status=$?
-        case "$print_status" in
-            113) return 0 ;;
-            0) [ "$bootout_status" -eq 0 ] || return 1 ;;
-            *) echo "update: could not check the launchd job (exit $print_status)"; return 1 ;;
-        esac
-        attempts=$((attempts + 1))
-        sleep 0.1
-    done
-    echo "update: the launchd job did not unload"
-    return 1
-}}
-
-start_service() {{
-    if [ "$service_mode" = agent ]; then
-        launchctl bootstrap "$domain" "$plist"
-    else
-        [ -x "$target/Contents/MacOS/otozaned" ] || return 1
-        nohup "$target/Contents/MacOS/otozaned" </dev/null >/dev/null 2>&1 &
-        service_pid=$!
-    fi
-}}
-
-wait_for_child_exit() {{
-    for attempt in 1 2 3 4 5 6 7 8 9 10; do
-        kill -0 "$service_pid" 2>/dev/null || return 0
-        sleep 0.1
-    done
-    ! kill -0 "$service_pid" 2>/dev/null
-}}
-
-stop_service() {{
-    if [ "$service_mode" = agent ]; then
-        stop_agent
-    elif [ -n "$service_pid" ]; then
-        kill -TERM "$service_pid" 2>/dev/null || :
-        if ! wait_for_child_exit; then
-            kill -KILL "$service_pid" 2>/dev/null || :
-            wait_for_child_exit || return 1
-        fi
-        wait "$service_pid" 2>/dev/null
-        service_pid=
-    fi
-}}
-
-report_failure() {{
-    echo "update: $1"
-    report=$(mktemp "$failure.XXXXXX") || return 1
-    printf '%s' "$1" > "$report" && mv -f "$report" "$failure"
-}}
-
-restore_service() {{
-    [ "$was_running" = 1 ] || return 0
-    if [ "$service_mode" = agent ]; then
-        stop_agent || return 1
-    fi
-    start_service
-}}
-
-reopen_previous() {{
-    reason=$1
-    if ! restore_service; then
-        reason="$reason Could not restart the previous audio service."
-    fi
-    report_failure "$reason"
-    open "$target" || echo "update: could not reopen the previous app"
-    rm -rf "$work"
-    exit 1
-}}
-
-restore() {{
-    reason=$1
-    if [ -e "$target" ] || ! mv "$backup" "$target"; then
-        report_failure "$reason Could not restore the previous app from $backup."
-        exit 1
-    fi
-    reopen_previous "$reason The previous app was restored."
-}}
-
-cd / || exit 1
-pid={pid}
-if [ "$pid" -gt 0 ]; then
-    n=0
-    while kill -0 "$pid" 2>/dev/null; do
-        n=$((n + 1))
-        if [ "$n" -ge 300 ]; then
-            reason="The previous app did not exit in time. Its bundle was left in place."
-            if ! restore_service; then
-                reason="$reason Could not restart the previous audio service."
-            fi
-            report_failure "$reason"
-            rm -rf "$work"
-            exit 1
-        fi
-        sleep 0.2
-    done
-fi
-
-if [ "$service_mode" = agent ] && ! stop_agent; then
-    reopen_previous "Could not unload the Otozane LaunchAgent. The previous bundle was left in place."
-fi
-echo "update: replacing $target"
-if ! mv "$target" "$backup"; then
-    reopen_previous "Could not move the previous app aside."
-fi
-if ! mv "$work/staged.app" "$target"; then
-    restore "Could not install the new app."
-fi
-reason=
-# The backup supplies the readiness probe for releases without that command.
-if ! start_service || ! "$backup/Contents/MacOS/otozane" --wait-for-update-service "$version" </dev/null; then
-    reason="The replacement audio service did not become ready."
-elif ! open "$target"; then
-    reason="Could not open the new app."
-fi
-if [ -n "$reason" ]; then
-    if ! stop_service || ! mv "$target" "$work/failed.app"; then
-        report_failure "$reason Could not remove the failed update. The previous app is at $backup."
-        exit 1
-    fi
-    restore "$reason"
-fi
-rm -rf "$work"
-echo "update: done"
-"#,
-        quote(target),
-        quote(work),
-        plist.map_or_else(|| "''".to_string(), quote),
-        u8::from(was_running),
-        quote(failure),
-        crate::driver::shell_quote(version),
-        label = crate::launchd::LABEL,
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
     use std::os::unix::fs::PermissionsExt;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Result<Self, String> {
+            let nanos = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default();
+            let path = std::env::temp_dir().join(format!("{tag}-{}-{nanos}", std::process::id()));
+            fs::create_dir(&path)
+                .map_err(|e| format!("Could not create a temporary folder: {e}"))?;
+            Ok(Self(path))
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
 
     fn app_fixture(root: &Path, version: &str) -> PathBuf {
         let app = root.join("Otozane.app");
@@ -713,17 +314,6 @@ mod tests {
             fs::copy("/bin/echo", app.join("Contents/MacOS").join(executable)).unwrap();
         }
         app
-    }
-
-    fn sign(app: &Path) {
-        assert!(
-            Command::new("codesign")
-                .args(["--force", "--sign", "-"])
-                .arg(app)
-                .status()
-                .unwrap()
-                .success()
-        );
     }
 
     fn executable(app: &Path) -> PathBuf {
@@ -810,337 +400,20 @@ mod tests {
         assert_eq!(missing.installed_version, None);
     }
 
-    /// Builds a signed app and a DMG from it, then stages it in a sandbox.
     #[test]
-    fn stages_a_signed_dmg_and_rejects_the_wrong_version() {
-        let root = TempDir::new("otozane-stage").unwrap();
-        let src = TempDir::new("otozane-stage-src").unwrap();
-        let app = app_fixture(src.path(), "0.6.0");
-        sign(&app);
+    fn stage_and_restart_fail_closed_in_1_0() {
+        let root = TempDir::new("otozane-fail-closed").unwrap();
+        let target = app_fixture(root.path(), "0.5.0");
+        let bundle = detect_in(&executable(&target)).unwrap();
         let dmg = root.path().join("otozane-v0.6.0-macos-arm64.dmg");
-        let status = Command::new("hdiutil")
-            .args([
-                "create", "-quiet", "-volname", "Otozane", "-fs", "HFS+", "-format", "UDZO",
-            ])
-            .arg("-srcfolder")
-            .arg(src.path())
-            .arg(&dmg)
-            .status()
-            .unwrap();
-        assert!(status.success(), "could not create the test DMG");
+        fs::write(&dmg, b"fake dmg").unwrap();
 
-        let target_root = root.path().join("Applications");
-        let target = app_fixture(&target_root, "0.5.0");
-        let installed = detect_in(&executable(&target)).unwrap();
-        let updates = root.path().join("updates");
-        let staged = stage_into(&dmg, &installed, "v0.6.0", &updates).unwrap();
-        assert_eq!(staged.version, "0.6.0");
-        assert!(
-            staged
-                .work
-                .as_ref()
-                .unwrap()
-                .path()
-                .join("staged.app/Contents/MacOS/otozane")
-                .exists()
-        );
-        assert!(target.join("Contents/MacOS/otozane").exists());
+        let err = stage(&dmg, &bundle, "0.6.0").unwrap_err();
+        assert!(err.contains("disabled"), "{err}");
+        assert_eq!(app_version(&target).as_deref(), Some("0.5.0"));
 
-        let err = stage_into(&dmg, &installed, "0.7.0", &updates).unwrap_err();
-        assert!(err.contains("expected 0.7.0"), "{err}");
-        assert_eq!(fs::read_dir(&target_root).unwrap().count(), 2);
-
-        let err = stage_into(&dmg, &installed, "0.5.0", &updates).unwrap_err();
-        assert!(err.contains("not newer"), "{err}");
-    }
-
-    #[test]
-    fn quarantine_is_removed_from_nested_files_and_absence_is_accepted() {
-        let root = TempDir::new("otozane-quarantine").unwrap();
-        let child = root.path().join("file");
-        fs::write(&child, "").unwrap();
-        assert!(
-            Command::new("/usr/bin/xattr")
-                .args(["-w", "com.apple.quarantine", "0081;test"])
-                .arg(&child)
-                .status()
-                .unwrap()
-                .success()
-        );
-        strip_quarantine(root.path()).unwrap();
-        strip_quarantine(root.path()).unwrap();
-        assert!(strip_quarantine(&root.path().join("missing")).is_err());
-    }
-
-    fn fake_tool(dir: &Path, name: &str) {
-        let path = dir.join(name);
-        fs::write(&path, "#!/bin/sh\necho \"$0 $@\" >> \"$MARK\"\nexit 0\n").unwrap();
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    #[test]
-    fn helper_swaps_the_app_and_restores_it_on_failure() {
-        let root = TempDir::new("otozane-helper").unwrap();
-        let bin = root.path().join("bin");
-        fs::create_dir(&bin).unwrap();
-        fake_tool(&bin, "open");
-        let launchctl = bin.join("launchctl");
-        fs::write(
-            &launchctl,
-            r#"#!/bin/sh
-echo "$0 $@" >> "$MARK"
-case "$1" in
-    bootout)
-        printf 2 > "$PENDING_REMOVAL"
-        ;;
-    print)
-        [ "$HOLD_AGENT" = 1 ] && exit 0
-        pending=$(cat "$PENDING_REMOVAL")
-        [ "$pending" -gt 0 ] || exit 113
-        printf '%s' "$((pending - 1))" > "$PENDING_REMOVAL"
-        ;;
-    bootstrap)
-        [ "$(cat "$PENDING_REMOVAL")" = 0 ]
-        ;;
-esac
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(launchctl, fs::Permissions::from_mode(0o755)).unwrap();
-        let mark = root.path().join("mark");
-        let path = format!("{}:{}", bin.display(), std::env::var("PATH").unwrap());
-
-        let target = root.path().join("Otozane.app");
-        let work = root.path().join("work");
-        let staged = work.join("staged.app");
-        let log = root.path().join("last-update.log");
-        let plist = root.path().join("agent.plist");
-        fs::write(&plist, "").unwrap();
-        let failure = root.path().join("last-update-error");
-        let app_marker = |dir: &Path| fs::read_to_string(dir.join("which")).unwrap();
-        let make = |dir: &Path, which: &str| {
-            fs::create_dir_all(dir).unwrap();
-            fs::write(dir.join("which"), which).unwrap();
-            let macos = dir.join("Contents/MacOS");
-            fs::create_dir_all(&macos).unwrap();
-            let executable = macos.join("otozane");
-            fs::write(
-                &executable,
-                r#"#!/bin/sh
-echo "probe $*" >> "$MARK"
-[ "${PROBE_FAIL:-0}" = 0 ] && [ -d "$(dirname "$0")/../.." ]
-"#,
-            )
-            .unwrap();
-            fs::set_permissions(executable, fs::Permissions::from_mode(0o755)).unwrap();
-        };
-        let run = |probe_fail, hold_agent| {
-            fs::create_dir_all(&work).unwrap();
-            let script = work.join("restart.sh");
-            fs::write(
-                &script,
-                restart_script(0, &target, &work, Some(&plist), true, &failure, "0.6.0"),
-            )
-            .unwrap();
-            let output = Command::new("sh")
-                .arg(&script)
-                .env("PATH", &path)
-                .env("MARK", &mark)
-                .env("PROBE_FAIL", if probe_fail { "1" } else { "0" })
-                .env("HOLD_AGENT", if hold_agent { "1" } else { "0" })
-                .env("PENDING_REMOVAL", root.path().join("pending-removal"))
-                .output()
-                .unwrap();
-            fs::write(&log, output.stdout).unwrap();
-            output.status
-        };
-
-        make(&target, "old");
-        make(&staged, "new");
-        assert!(run(false, false).success());
-        assert_eq!(app_marker(&target), "new");
-        assert!(!work.exists());
-        let marks = fs::read_to_string(&mark).unwrap();
-        let commands: Vec<_> = marks.lines().take(5).collect();
-        assert!(commands[0].contains("launchctl bootout"), "{marks}");
-        for command in &commands[1..4] {
-            assert!(command.contains("launchctl print"), "{marks}");
-        }
-        assert!(commands[4].contains("launchctl bootstrap"), "{marks}");
-        assert!(marks.contains(&plist.display().to_string()), "{marks}");
-        assert!(
-            marks.contains("probe --wait-for-update-service 0.6.0"),
-            "{marks}"
-        );
-        assert!(!failure.exists());
-        assert!(
-            marks.contains(&format!("open {}", target.display())),
-            "{marks}"
-        );
-        assert!(fs::read_to_string(&log).unwrap().contains("update: done"));
-
-        fs::write(
-            bin.join("open"),
-            "#!/bin/sh\nwhich=$(cat \"$1/which\")\nprintf '%s\\n' \"$which\" >> \"$MARK\"\n[ \"$which\" = old ]\n",
-        )
-        .unwrap();
-        fs::write(&mark, "").unwrap();
-        make(&target, "old");
-        make(&staged, "new");
-        assert!(!run(false, false).success());
-        assert_eq!(app_marker(&target), "old");
-        assert!(!work.exists());
-        let report = take_failure_in(root.path()).unwrap();
-        assert!(report.contains("Could not open the new app."), "{report}");
-        assert!(report.contains("restored"), "{report}");
-        assert!(take_failure_in(root.path()).is_none());
-        let lines = fs::read_to_string(&mark).unwrap();
-        let events: Vec<_> = lines
-            .lines()
-            .filter(|line| !line.contains("launchctl print"))
-            .collect();
-        assert_eq!(events.len(), 8, "{lines}");
-        assert!(events[0].contains("launchctl bootout"));
-        assert!(events[1].contains("launchctl bootstrap"));
-        assert_eq!(events[2], "probe --wait-for-update-service 0.6.0");
-        assert_eq!(events[3], "new");
-        assert!(events[4].contains("launchctl bootout"));
-        assert!(events[6].contains("launchctl bootstrap"));
-        assert_eq!(events[7], "old");
-
-        fs::write(&mark, "").unwrap();
-        make(&staged, "new");
-        assert!(!run(true, false).success());
-        assert_eq!(app_marker(&target), "old");
-        let report = take_failure_in(root.path()).unwrap();
-        assert!(report.contains("did not become ready"), "{report}");
-        assert!(
-            !fs::read_to_string(&mark)
-                .unwrap()
-                .lines()
-                .any(|event| event == "new")
-        );
-
-        // A missing staged app must leave the installed one exactly as it was.
-        make(&target, "old");
-        assert!(!run(false, false).success());
-        assert_eq!(app_marker(&target), "old");
-        assert!(!work.exists());
-        assert!(
-            fs::read_to_string(&log)
-                .unwrap()
-                .contains("Could not install the new app")
-        );
-
-        fs::write(&mark, "").unwrap();
-        make(&staged, "new");
-        assert!(!run(false, true).success());
-        assert_eq!(app_marker(&target), "old");
-        let report = take_failure_in(root.path()).unwrap();
-        assert!(report.contains("Could not unload"), "{report}");
-        assert!(
-            !fs::read_to_string(&mark)
-                .unwrap()
-                .contains("launchctl bootstrap")
-        );
-    }
-    #[test]
-    fn helper_stops_the_detached_replacement_before_restoring_the_old_service() {
-        check_detached_rollback(false);
-    }
-
-    #[test]
-    fn helper_recovers_when_a_detached_replacement_does_not_exit_on_term() {
-        check_detached_rollback(true);
-    }
-
-    fn check_detached_rollback(ignore_term: bool) {
-        let root = TempDir::new("otozane-detached-rollback").unwrap();
-        let target = root.path().join("Otozane.app");
-        let work = root.path().join("work");
-        let bin = root.path().join("bin");
-        fs::create_dir(&bin).unwrap();
-        let daemon = r#"#!/bin/sh
-kind=$(cat "$(dirname "$0")/which")
-if [ "$kind" = new ]; then
-    if [ "$IGNORE_TERM" = 1 ]; then
-        trap '' TERM
-    else
-        trap 'echo "stop new" >> "$MARK"; exit 0' TERM
-    fi
-    echo "$$" > "$CHILD_PID"
-    echo "start new" >> "$MARK"
-    while :; do sleep 0.05; done
-else
-    if kill -0 "$(cat "$CHILD_PID")" 2>/dev/null; then
-        echo "replacement still running" >> "$MARK"
-        exit 1
-    fi
-    echo "start old" >> "$MARK"
-fi
-"#;
-        for (bundle, version) in [(&target, "old"), (&work.join("staged.app"), "new")] {
-            let dir = bundle.join("Contents/MacOS");
-            fs::create_dir_all(&dir).unwrap();
-            fs::write(dir.join("which"), version).unwrap();
-            let executable = dir.join("otozaned");
-            fs::write(&executable, daemon).unwrap();
-            fs::set_permissions(&executable, fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let open = bin.join("open");
-        fs::write(
-            &open,
-            r#"#!/bin/sh
-kind=$(cat "$1/Contents/MacOS/which")
-for attempt in 1 2 3 4 5 6 7 8 9 10; do
-    if grep -q "start $kind" "$MARK"; then break; fi
-    sleep 0.05
-done
-echo "open $kind" >> "$MARK"
-[ "$kind" = old ]
-"#,
-        )
-        .unwrap();
-        fs::set_permissions(&open, fs::Permissions::from_mode(0o755)).unwrap();
-        let script = work.join("restart.sh");
-        fake_tool(&target.join("Contents/MacOS"), "otozane");
-        let failure = root.path().join("last-update-error");
-        fs::write(
-            &script,
-            restart_script(0, &target, &work, None, true, &failure, "0.6.0"),
-        )
-        .unwrap();
-        let mark = root.path().join("events");
-        fs::write(&mark, "").unwrap();
-        let output = Command::new("/bin/sh")
-            .arg(script)
-            .env(
-                "PATH",
-                format!("{}:{}", bin.display(), std::env::var("PATH").unwrap()),
-            )
-            .env("MARK", &mark)
-            .env("IGNORE_TERM", if ignore_term { "1" } else { "0" })
-            .env("CHILD_PID", root.path().join("child.pid"))
-            .output()
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(!work.exists());
-        let events = fs::read_to_string(mark).unwrap();
-        let ordered: Vec<_> = events
-            .lines()
-            .filter(|line| !line.contains("--wait-for-update-service"))
-            .collect();
-        if ignore_term {
-            assert_eq!(ordered, ["start new", "open new", "start old", "open old"]);
-        } else {
-            assert_eq!(
-                ordered,
-                ["start new", "open new", "stop new", "start old", "open old"]
-            );
-        }
-        assert_eq!(
-            fs::read_to_string(target.join("Contents/MacOS/which")).unwrap(),
-            "old"
-        );
+        let mut staged = Staged::default();
+        let err = staged.restart().unwrap_err();
+        assert!(err.contains("disabled"), "{err}");
     }
 }

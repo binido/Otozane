@@ -21,6 +21,8 @@ pub fn now() -> i64 {
         .map_or(0, |d| d.as_secs() as i64)
 }
 
+const MANUAL_UPDATE_ERROR: &str = "In-app updates are disabled in Otozane 1.0. Use the release page or your package manager to update.";
+
 /// How often automatic checks run. Stored as a short string in `ui.toml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum Interval {
@@ -86,7 +88,8 @@ impl Prefs {
 /// What the backend can do with a newer release.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// The backend downloads, verifies and installs it in place.
+    /// Retained for type compatibility and fail-closed tests; never returned in 1.0.
+    #[allow(dead_code)]
     Update,
     /// Not supported from inside the app: open the release page instead.
     /// `hint` tells the user how this install is updated.
@@ -115,16 +118,19 @@ pub trait Backend: Send + 'static {
     /// The newest release, or `None` when this build is current.
     fn check(&mut self) -> Result<Option<Release>, String>;
 
-    /// Downloads and verifies the release without touching the running app.
+    /// Disabled in Otozane 1.0; fails closed without downloading or mutating files.
+    #[allow(dead_code)]
     fn stage(&mut self, release: &Release) -> Result<(), String>;
 
-    /// Installs the staged update. Called only after the user confirms the
-    /// restart. The app keeps running: [`Backend::restart`] does the handoff.
+    /// Disabled in Otozane 1.0; fails closed without modifying the installation.
+    #[allow(dead_code)]
     fn apply(&mut self) -> Result<(), String>;
 
+    #[allow(dead_code)]
     fn discard(&mut self);
 
-    /// Starts the replacement or arranges for it to start after this process exits.
+    /// Disabled in Otozane 1.0; fails closed without restarting the app or service.
+    #[allow(dead_code)]
     fn restart(&mut self) -> Result<(), String>;
 }
 
@@ -137,11 +143,17 @@ pub enum Phase {
     UpToDate,
     /// A newer release was found. Nothing is downloaded yet.
     Available,
-    /// Downloading and verifying, the app keeps running.
+    /// Unused in 1.0 (in-app staging is disabled).
+    #[allow(dead_code)]
     Staging,
-    /// Staged and verified, waiting for the user to confirm the restart.
+    /// Unused in 1.0 (in-app install is disabled).
+    #[allow(dead_code)]
     Ready,
+    /// Unused in 1.0 (in-app install is disabled).
+    #[allow(dead_code)]
     Applying,
+    /// Unused in 1.0 (in-app restart is disabled).
+    #[allow(dead_code)]
     Restarting,
     RestartFailed(String),
     /// An actionable message for the Updates section.
@@ -178,9 +190,16 @@ impl State {
 enum Command {
     Check,
     SetSchedule(bool, Interval),
-    Stage { id: u64, version: String },
+    #[allow(dead_code)]
+    Stage {
+        id: u64,
+        version: String,
+    },
+    #[allow(dead_code)]
     Discard,
+    #[allow(dead_code)]
     Apply,
+    #[allow(dead_code)]
     RetryRestart,
     Exit(Sender<()>),
 }
@@ -221,6 +240,7 @@ impl Updater {
         let _ = self.tx.send(Command::Check);
     }
 
+    #[allow(dead_code)]
     pub fn stage(&self, release: &Release) {
         let _ = self.tx.send(Command::Stage {
             id: release.id,
@@ -228,10 +248,12 @@ impl Updater {
         });
     }
 
+    #[allow(dead_code)]
     pub fn discard(&self) {
         let _ = self.tx.send(Command::Discard);
     }
 
+    #[allow(dead_code)]
     pub fn apply(&self) {
         let mut state = self.state.lock().unwrap();
         if state.phase == Phase::Ready && self.tx.send(Command::Apply).is_ok() {
@@ -239,6 +261,7 @@ impl Updater {
         }
     }
 
+    #[allow(dead_code)]
     pub fn retry_restart(&self) {
         let mut state = self.state.lock().unwrap();
         if matches!(state.phase, Phase::RestartFailed(_))
@@ -285,15 +308,8 @@ fn run(
                 prefs.check_automatically = enabled;
                 prefs.interval = interval;
             }
-            Ok(Command::Stage { id, version }) if !busy(&state) => {
-                let release = state.lock().unwrap().release.clone();
-                if let Some(release) = release
-                    && release.id == id
-                    && release.version == version
-                    && release.action == Action::Update
-                {
-                    stage(&mut *backend, &state, &release);
-                }
+            Ok(Command::Stage { .. }) => {
+                publish(&state, Phase::Failed(MANUAL_UPDATE_ERROR.into()));
             }
             Ok(Command::Discard) => {
                 let mut state = state.lock().unwrap();
@@ -303,13 +319,11 @@ fn run(
                 }
             }
             Ok(Command::Apply) => {
-                if let Err(e) = backend.apply() {
-                    publish(&state, Phase::Failed(e));
-                } else {
-                    restart(&mut *backend, &state);
-                }
+                publish(&state, Phase::Failed(MANUAL_UPDATE_ERROR.into()));
             }
-            Ok(Command::RetryRestart) => restart(&mut *backend, &state),
+            Ok(Command::RetryRestart) => {
+                publish(&state, Phase::RestartFailed(MANUAL_UPDATE_ERROR.into()));
+            }
             Ok(Command::Exit(done)) => {
                 drop(backend);
                 let _ = done.send(());
@@ -374,31 +388,12 @@ fn check(backend: &mut dyn Backend, state: &Mutex<State>, persist_check: &impl F
     }
 }
 
-fn stage(backend: &mut dyn Backend, state: &Mutex<State>, release: &Release) {
-    publish(state, Phase::Staging);
-    publish(
-        state,
-        match backend.stage(release) {
-            Ok(()) => Phase::Ready,
-            Err(e) => Phase::Failed(e),
-        },
-    );
-}
-
-fn restart(backend: &mut dyn Backend, state: &Mutex<State>) {
-    publish(
-        state,
-        match backend.restart() {
-            Ok(()) => Phase::Restarting,
-            Err(e) => Phase::RestartFailed(e),
-        },
-    );
-}
-
+#[cfg(target_os = "macos")]
 pub(crate) fn installation_lock() -> std::io::Result<std::fs::File> {
     lock_installation_in(&staging_dir())
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn lock_installation_in(staging: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::fs::{File, TryLockError};
 
@@ -583,8 +578,8 @@ mod tests {
     }
 
     #[test]
-    fn worker_checks_stages_and_applies() {
-        let (fake, staged, applied, _) = FakeBackend::new(Ok(Some(release())));
+    fn worker_checks_and_gates_in_app_install() {
+        let (fake, staged, applied, restarted) = FakeBackend::new(Ok(Some(release())));
         let updater = Updater::spawn(Box::new(fake), Prefs::default(), |_| {});
         updater.check();
         let state = wait(&updater, |s| s.phase == Phase::Available);
@@ -592,12 +587,15 @@ mod tests {
         assert!(state.last_check.is_some());
 
         updater.stage(&release());
-        wait(&updater, |s| s.phase == Phase::Ready);
-        assert!(staged.load(Ordering::SeqCst));
+        let state = wait(&updater, |s| matches!(s.phase, Phase::Failed(_)));
+        assert!(state.release.is_some());
+        assert!(!staged.load(Ordering::SeqCst));
 
         updater.apply();
-        wait(&updater, |s| s.phase == Phase::Restarting);
-        assert!(applied.load(Ordering::SeqCst));
+        updater.retry_restart();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!applied.load(Ordering::SeqCst));
+        assert!(!restarted.load(Ordering::SeqCst));
     }
 
     #[test]
@@ -653,68 +651,6 @@ mod tests {
     }
 
     #[test]
-    fn stage_error_keeps_the_release_for_a_retry() {
-        let (mut fake, staged, _, _) = FakeBackend::new(Ok(Some(release())));
-        fake.stage_error = Some("Checksum mismatch. The download was removed, try again.".into());
-        let updater = Updater::spawn(Box::new(fake), Prefs::default(), |_| {});
-        updater.check();
-        wait(&updater, |s| s.phase == Phase::Available);
-        updater.stage(&release());
-        let state = wait(&updater, |s| matches!(s.phase, Phase::Failed(_)));
-        assert!(state.release.is_some(), "retry needs the release");
-        assert!(!staged.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn only_the_selected_release_is_staged_and_discard_allows_new_checks() {
-        let (fake, staged, applied, restarted) = FakeBackend::new(Ok(Some(release())));
-        let updater = Updater::spawn(Box::new(fake), Prefs::default(), |_| {});
-        updater.check();
-        wait(&updater, |s| s.phase == Phase::Available);
-        let mut stale = release();
-        stale.id += 1;
-        updater.stage(&stale);
-        updater.apply();
-        updater.check();
-        std::thread::sleep(Duration::from_millis(50));
-        assert!(!staged.load(Ordering::SeqCst));
-        assert!(!applied.load(Ordering::SeqCst));
-
-        updater.stage(&release());
-        wait(&updater, |s| s.phase == Phase::Ready);
-        updater.discard();
-        wait(&updater, |s| s.phase == Phase::Available);
-        assert!(!staged.load(Ordering::SeqCst));
-        updater.stage(&release());
-        wait(&updater, |s| s.phase == Phase::Ready);
-        updater.apply();
-        wait(&updater, |s| s.phase == Phase::Restarting);
-        assert!(applied.load(Ordering::SeqCst));
-        assert!(restarted.load(Ordering::SeqCst));
-    }
-
-    #[test]
-    fn retrying_a_failed_handoff_skips_installation() {
-        let (mut fake, _, _, restarted) = FakeBackend::new(Ok(Some(release())));
-        fake.restart_error = Some("Restart failed".into());
-        let updater = Updater::spawn(Box::new(fake), Prefs::default(), |_| {});
-        updater.check();
-        wait(&updater, |s| s.phase == Phase::Available);
-        updater.stage(&release());
-        wait(&updater, |s| s.phase == Phase::Ready);
-        updater.apply();
-        wait(&updater, |s| {
-            s.phase == Phase::RestartFailed("Restart failed".into())
-        });
-
-        updater.check();
-        updater.stage(&release());
-        updater.retry_restart();
-        wait(&updater, |s| s.phase == Phase::Restarting);
-        assert!(restarted.load(Ordering::SeqCst));
-    }
-
-    #[test]
     fn update_prefs_round_trip_for_ui_toml() {
         let prefs = Prefs {
             check_automatically: true,
@@ -725,5 +661,28 @@ mod tests {
         let back: Prefs = toml::from_str(&text).unwrap();
         assert_eq!(back, prefs);
         assert_eq!(toml::from_str::<Prefs>("").unwrap(), Prefs::default());
+    }
+
+    #[test]
+    fn current_and_release_page_states_publish_expected_labels() {
+        let (fake, _, _, _) = FakeBackend::new(Ok(None));
+        let up_to_date = Updater::spawn(Box::new(fake), Prefs::default(), |_| {});
+        up_to_date.check();
+        let state = wait(&up_to_date, |s| s.phase == Phase::UpToDate);
+        assert!(!state.has_update());
+        assert_eq!(state.menu_label(), "Check for updates");
+
+        let manual_release = Release {
+            action: Action::ReleasePage {
+                hint: "Download from GitHub.".into(),
+            },
+            ..release()
+        };
+        let (fake, _, _, _) = FakeBackend::new(Ok(Some(manual_release)));
+        let available = Updater::spawn(Box::new(fake), Prefs::default(), |_| {});
+        available.check();
+        let state = wait(&available, |s| s.phase == Phase::Available);
+        assert!(state.has_update());
+        assert_eq!(state.menu_label(), "Update to 0.6.0");
     }
 }
