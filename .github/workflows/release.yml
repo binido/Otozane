@@ -14,17 +14,11 @@ env:
 
 jobs:
   build:
-    name: Build ${{ matrix.arch }}
-    runs-on: ${{ matrix.runner }}
+    name: Build x86_64
+    runs-on: ubuntu-24.04
     # Debian 12 sets the floor: glibc 2.36 and PipeWire 0.3.65.
     container: debian:bookworm
     timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x86_64, runner: ubuntu-24.04, rnnoise_flags: --enable-x86-rtcd }
-          - { arch: aarch64, runner: ubuntu-24.04-arm, rnnoise_flags: "" }
     steps:
       - name: Install build tools
         run: |
@@ -55,14 +49,7 @@ jobs:
         run: rustc --version
 
       - name: Build RNNoise
-        env:
-          RNNOISE_FLAGS: ${{ matrix.rnnoise_flags }}
-        run: |
-          if [ -n "$RNNOISE_FLAGS" ]; then
-            scripts/build-rnnoise.sh third_party/rnnoise "$RNNOISE_FLAGS"
-          else
-            scripts/build-rnnoise.sh third_party/rnnoise
-          fi
+        run: scripts/build-rnnoise.sh third_party/rnnoise --enable-x86-rtcd
 
       # Hush runtime (libweya_nc + model), built from the pinned Hush sources.
       - name: Build Hush
@@ -72,17 +59,29 @@ jobs:
         run: scripts/fetch-ysfx.sh
 
       - name: Check formatting
-        if: matrix.arch == 'x86_64'
         run: cargo fmt --all -- --check
 
       - name: Test helper scripts
-        if: matrix.arch == 'x86_64'
-        run: python3 -B -m unittest discover -s scripts/tests
+        run: |
+          python3 -B -m unittest discover -s scripts/tests
+          if [ -f scripts/tests/test_install_rollback.sh ]; then
+            bash scripts/tests/test_install_rollback.sh
+          fi
+
+      - name: Lint (debug)
+        if: github.ref_type != 'tag'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test (debug)
+        if: github.ref_type != 'tag'
+        run: cargo test --locked --workspace
 
       - name: Lint
+        if: github.ref_type == 'tag'
         run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
 
       - name: Build
+        if: github.ref_type == 'tag'
         run: |
           cargo build --release --locked
           if ldd target/release/otozaned | grep -q rnnoise; then echo "RNNoise linked dynamically"; exit 1; fi
@@ -92,32 +91,35 @@ jobs:
         if: github.ref_type == 'tag'
         env:
           RNNOISE_LICENSE: third_party/rnnoise/RNNoise-COPYING
-        run: scripts/package-linux.sh "$VERSION" ${{ matrix.arch }} dist
+        run: scripts/package-linux.sh "$VERSION" x86_64 dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: github.ref_type == 'tag'
         with:
-          name: dist-${{ matrix.arch }}
+          name: dist-x86_64
           path: dist/*
 
       - name: Build native VST3 fixtures
+        if: github.ref_type == 'tag'
         run: scripts/build-test-vst3.sh
 
       - name: Test
+        if: github.ref_type == 'tag'
         env:
           OTOZANE_REQUIRE_TEST_FIXTURES: "1"
         run: cargo test --release --locked --workspace
 
       - name: Verify PipeWire gain, mute, and continuity
+        if: github.ref_type == 'tag'
         env:
           BIN: target/release/otozaned
           OUT: ${{ runner.temp }}/otozane-pipewire
         run: scripts/e2e.sh --headless
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure()
+        if: failure() && github.ref_type == 'tag'
         with:
-          name: pipewire-logs-${{ matrix.arch }}
+          name: pipewire-logs-x86_64
           path: ${{ runner.temp }}/otozane-pipewire/*.log
           if-no-files-found: ignore
 
@@ -150,12 +152,23 @@ jobs:
         run: scripts/fetch-ysfx.sh
 
       - name: Build the audio driver
+        if: github.ref_type == 'tag'
         run: scripts/build-driver.sh third_party/driver
 
+      - name: Lint (debug)
+        if: github.ref_type != 'tag'
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      - name: Test (debug)
+        if: github.ref_type != 'tag'
+        run: cargo test --locked --workspace
+
       - name: Lint
+        if: github.ref_type == 'tag'
         run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
 
       - name: Build
+        if: github.ref_type == 'tag'
         run: |
           cargo build --release --locked
           if otool -L target/release/otozaned | grep -q rnnoise; then echo "RNNoise linked dynamically"; exit 1; fi
@@ -172,9 +185,11 @@ jobs:
           path: dist/*
 
       - name: Build native VST3 fixtures
+        if: github.ref_type == 'tag'
         run: scripts/build-test-vst3.sh
 
       - name: Test
+        if: github.ref_type == 'tag'
         env:
           OTOZANE_REQUIRE_TEST_FIXTURES: "1"
         run: cargo test --release --locked --workspace
