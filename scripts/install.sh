@@ -70,7 +70,6 @@ fi
 command -v curl >/dev/null || fail "curl is required"
 case "$(uname -m)" in
   x86_64|amd64) arch=x86_64 deb_arch=amd64 ;;
-  aarch64|arm64) arch=aarch64 deb_arch=arm64 ;;
   *) fail "unsupported CPU architecture: $(uname -m)" ;;
 esac
 
