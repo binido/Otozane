@@ -1636,4 +1636,91 @@ mod tests {
             "Last checked 3 d ago"
         );
     }
+
+    #[test]
+    fn updates_ui_renders_release_notes_and_manual_fallback_only() {
+        struct NoopBackend;
+        impl update::Backend for NoopBackend {
+            fn check(&mut self) -> Result<Option<update::Release>, String> {
+                Ok(None)
+            }
+            fn stage(&mut self, _: &update::Release) -> Result<(), String> {
+                panic!("UI must never call stage")
+            }
+            fn apply(&mut self) -> Result<(), String> {
+                panic!("UI must never call apply")
+            }
+            fn discard(&mut self) {}
+            fn restart(&mut self) -> Result<(), String> {
+                panic!("UI must never call restart")
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let updater = update::Updater::spawn(Box::new(NoopBackend), update::Prefs::default(), |_| {});
+        let mut app = App {
+            client: ServiceClient::spawn(ctx.clone(), false),
+            update_state: update::State {
+                current_version: "0.5.0".into(),
+                phase: update::Phase::Available,
+                release: Some(update::Release {
+                    id: 1,
+                    version: "0.6.0".into(),
+                    notes: "Fixed audio routing.".into(),
+                    page_url: "https://github.com/binido/Otozane/releases/tag/v0.6.0".into(),
+                    action: update::Action::ReleasePage {
+                        hint: "Download the latest DMG from the GitHub release page.".into(),
+                    },
+                }),
+                last_check: None,
+            },
+            updates: updater,
+            seen_release: None,
+            #[cfg(target_os = "macos")]
+            driver_needs_reinstall: false,
+            #[cfg(target_os = "macos")]
+            last_driver_failure: None,
+            page: Page::Settings,
+            #[cfg(target_os = "macos")]
+            last_update_failure: None,
+            settings: UiSettings::default(),
+            status: None,
+            connection: Connection::Connecting,
+            profiles: Vec::new(),
+            chain: Vec::new(),
+            last_edit: Instant::now(),
+            levels: (0.0, 0.0),
+            holds: [(0.0, Instant::now()), (0.0, Instant::now())],
+            last_frame: Instant::now(),
+            toasts: Vec::new(),
+            collapsed: std::collections::HashSet::new(),
+            plugins: otozane_core::protocol::PluginList::default(),
+            browser: None,
+            new_profile: String::new(),
+            renaming: None,
+            autostart: false,
+            stop_on_close: false,
+            setting_stop_on_close: None,
+            stop_on_close_unconfirmed: false,
+            has_tray: false,
+            login_window: false,
+            logo: None,
+        };
+
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                app.updates_section(ui);
+                // Even if Action::Update is ever constructed, UI renders manual fallback only.
+                let gated = update::Release {
+                    id: 2,
+                    version: "0.6.1".into(),
+                    notes: "Security fix.".into(),
+                    page_url: "https://github.com/binido/Otozane/releases/tag/v0.6.1".into(),
+                    action: update::Action::Update,
+                };
+                app.release_section(ui, &theme::current(ui.ctx()), &gated);
+            });
+        });
+        out.textures_delta.clear();
+    }
 }

@@ -112,10 +112,18 @@ impl Install {
 
     /// Chooses the manual fallback hint for `version`.
     pub fn action(&self, version: &str) -> Result<Action, Error> {
+        self.action_for(version, host_arch())
+    }
+
+    fn action_for(
+        &self,
+        version: &str,
+        arch: Result<(&'static str, &'static str), Error>,
+    ) -> Result<Action, Error> {
         let version = release_version(version)?;
         let hint = match self {
             Install::Deb => {
-                let (_, deb_arch) = host_arch()?;
+                let (_, deb_arch) = arch?;
                 let asset = format!("otozane_{version}-1_{deb_arch}.deb");
                 format!(
                     "Download {asset} from the GitHub release page and install it with: \
@@ -123,7 +131,7 @@ impl Install {
                 )
             }
             Install::Rpm => {
-                let (arch, _) = host_arch()?;
+                let (arch, _) = arch?;
                 let asset = format!("otozane-{version}-1.{arch}.rpm");
                 format!(
                     "Download {asset} from the GitHub release page and install it with: \
@@ -132,7 +140,7 @@ impl Install {
             }
             Install::Arch => ARCH_HINT.to_owned(),
             Install::User { prefix } => {
-                let (arch, _) = host_arch()?;
+                let (arch, _) = arch?;
                 let asset = format!("otozane-v{version}-linux-{arch}.tar.gz");
                 format!(
                     "Stop the audio service (systemctl --user stop otozane.service, or stop it from Otozane), \
@@ -358,5 +366,28 @@ mod tests {
             ));
         }
         assert!(restart().is_err());
+    }
+
+    #[test]
+    fn unsupported_arch_returns_arch_error_for_binary_channels_and_notify_for_arch_unknown() {
+        let unsupported = Err(Error::Arch("riscv64".to_owned()));
+        for install in [
+            Install::Deb,
+            Install::Rpm,
+            Install::User {
+                prefix: PathBuf::from("/tmp/prefix"),
+            },
+        ] {
+            assert!(matches!(
+                install.action_for("0.6.0", Err(Error::Arch("riscv64".to_owned()))),
+                Err(Error::Arch(ref a)) if a == "riscv64"
+            ));
+        }
+        for install in [Install::Arch, Install::Unknown] {
+            assert!(matches!(
+                install.action_for("0.6.0", unsupported.as_ref().map(|&v| v).map_err(|_| Error::Arch("riscv64".into()))),
+                Ok(Action::Notify { .. })
+            ));
+        }
     }
 }

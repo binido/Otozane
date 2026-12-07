@@ -657,4 +657,27 @@ mod tests {
         assert_eq!(back, prefs);
         assert_eq!(toml::from_str::<Prefs>("").unwrap(), Prefs::default());
     }
+
+    #[test]
+    fn current_and_release_page_states_publish_expected_labels() {
+        let (fake, _, _, _) = FakeBackend::new(Ok(None));
+        let up_to_date = Updater::spawn(Box::new(fake), Prefs::default(), |_| {});
+        up_to_date.check();
+        let state = wait(&up_to_date, |s| s.phase == Phase::UpToDate);
+        assert!(!state.has_update());
+        assert_eq!(state.menu_label(), "Check for updates");
+
+        let manual_release = Release {
+            action: Action::ReleasePage {
+                hint: "Download from GitHub.".into(),
+            },
+            ..release()
+        };
+        let (fake, _, _, _) = FakeBackend::new(Ok(Some(manual_release)));
+        let available = Updater::spawn(Box::new(fake), Prefs::default(), |_| {});
+        available.check();
+        let state = wait(&available, |s| s.phase == Phase::Available);
+        assert!(state.has_update());
+        assert_eq!(state.menu_label(), "Update to 0.6.0");
+    }
 }

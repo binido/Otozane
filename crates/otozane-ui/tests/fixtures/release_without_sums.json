@@ -1,0 +1,14 @@
+{
+  "tag_name": "v0.6.0",
+  "name": "Otozane 0.6.0",
+  "body": "## 0.6.0\n\n### Manual update\n\n- Release without SHA256SUMS.\n",
+  "draft": false,
+  "prerelease": false,
+  "assets": [
+    {
+      "name": "otozane-v0.6.0-macos-arm64.dmg",
+      "browser_download_url": "https://github.com/binido/Otozane/releases/download/v0.6.0/otozane-v0.6.0-macos-arm64.dmg",
+      "size": 18
+    }
+  ]
+}
