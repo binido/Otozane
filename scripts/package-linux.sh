@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the release packages from already built binaries in target/release.
-# Usage: scripts/package-linux.sh VERSION ARCH OUT_DIR   (ARCH: x86_64 | aarch64)
+# Usage: scripts/package-linux.sh VERSION ARCH OUT_DIR   (ARCH: x86_64)
 # Env: RNNOISE_LICENSE - RNNoise COPYING file, shipped when RNNoise is linked statically.
 #      HUSH_DIR - output of scripts/build-hush.sh (default third_party/hush); required.
 # Writes otozane-vVERSION-linux-ARCH.tar.gz, .deb (needs dpkg-dev) and .rpm (needs rpmbuild).
@@ -10,7 +10,6 @@ version="$1" arch="$2" out="$3"
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Bad version: $version" >&2; exit 1; }
 case "$arch" in
   x86_64) deb_arch=amd64 ;;
-  aarch64) deb_arch=arm64 ;;
   *) echo "Bad arch: $arch" >&2; exit 1 ;;
 esac
 
