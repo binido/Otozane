@@ -114,6 +114,27 @@ impl ServiceClient {
         }
     }
 
+    #[cfg(test)]
+    pub fn disconnected() -> Self {
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let state = Arc::new(Mutex::new(State {
+            connection: Connection::Disconnected("test".into()),
+            status: None,
+            profiles: Vec::new(),
+            plugins: PluginList::default(),
+            stop_on_close: false,
+            setting_stop_on_close: None,
+            stop_on_close_unconfirmed: false,
+            login_start: None,
+            messages: Vec::new(),
+        }));
+        Self {
+            tx,
+            state,
+            thread: None,
+        }
+    }
+
     pub fn send(&self, req: Request) {
         let _ = self.tx.send(Command::Request(req));
     }
