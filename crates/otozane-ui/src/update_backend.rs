@@ -213,7 +213,7 @@ mod platform {
                 return page("The release has no macOS package for this installation.");
             }
             Action::ReleasePage {
-                hint: "Download the latest DMG from the GitHub release page, replace Otozane.app, and reopen Otozane.".to_string(),
+                hint: "Stop the audio service from Otozane, download the latest DMG from the GitHub release page, replace Otozane.app, reopen Otozane, and start the audio service so the new otozaned runs.".to_string(),
             }
         }
     }
@@ -237,10 +237,17 @@ mod platform {
             Self
         }
 
-        pub fn select(&mut self, version: &str, _release: &update_release::Release) -> Action {
+        pub fn select(&mut self, version: &str, release: &update_release::Release) -> Action {
             let install = Install::detect();
             match install.action(version) {
-                Ok(update_linux::Action::Notify { hint }) => Action::ReleasePage { hint },
+                Ok(update_linux::Action::Notify { asset, hint }) => {
+                    if let Some(asset) = asset
+                        && release.asset(&asset).is_err()
+                    {
+                        return page("The release has no Linux package for this installation.");
+                    }
+                    Action::ReleasePage { hint }
+                }
                 Err(e) => page(&e.to_string()),
             }
         }
