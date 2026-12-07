@@ -191,7 +191,10 @@ enum Command {
     Check,
     SetSchedule(bool, Interval),
     #[allow(dead_code)]
-    Stage { id: u64, version: String },
+    Stage {
+        id: u64,
+        version: String,
+    },
     #[allow(dead_code)]
     Discard,
     #[allow(dead_code)]

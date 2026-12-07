@@ -262,8 +262,7 @@ mod tests {
     use crate::update_release::LATEST_RELEASE_URL;
 
     const RELEASE_JSON: &str = include_str!("../tests/fixtures/release_latest.json");
-    const RELEASE_NO_SUMS_JSON: &str =
-        include_str!("../tests/fixtures/release_without_sums.json");
+    const RELEASE_NO_SUMS_JSON: &str = include_str!("../tests/fixtures/release_without_sums.json");
 
     struct Fixture {
         offline: bool,

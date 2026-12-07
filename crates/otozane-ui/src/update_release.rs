@@ -504,8 +504,7 @@ mod tests {
     use super::*;
 
     const RELEASE_JSON: &str = include_str!("../tests/fixtures/release_latest.json");
-    const RELEASE_NO_SUMS_JSON: &str =
-        include_str!("../tests/fixtures/release_without_sums.json");
+    const RELEASE_NO_SUMS_JSON: &str = include_str!("../tests/fixtures/release_without_sums.json");
     const SUMS: &str = include_str!("../tests/fixtures/SHA256SUMS");
     const BAD_SUMS: &str = include_str!("../tests/fixtures/SHA256SUMS.mismatch");
     const DMG: &[u8] = b"fake dmg payload\n";
