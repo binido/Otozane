@@ -18,26 +18,85 @@ here=""
 
 fail() { echo "otozane install: $*" >&2; exit 1; }
 
-install_files() {
-  local src="$1" prefix="$2" apps icons f
+install_files() (
+  set -euo pipefail
+  local src="$1" prefix="$2" apps icons work stage backup idx rel dst bak
+  local -a items=(
+    "bin/otozane"
+    "bin/otozaned"
+    "lib/otozane"
+    "share/icons/hicolor/scalable/apps/otozane.svg"
+    "share/applications/otozane.desktop"
+    "share/licenses/otozane"
+    "share/doc/otozane"
+  )
+  local -a placed=()
+  local -a bak_dst=()
+  local -a bak_src=()
+  local committed=0
+
+  mkdir -p "$prefix"
+  work="$(mktemp -d "$prefix/.otozane-install.XXXXXX")"
+  stage="$work/stage"
+  backup="$work/backup"
+
+  rollback_and_cleanup() {
+    local rc=$?
+    local i
+    if [[ $rc -ne 0 && $committed -eq 0 ]]; then
+      for ((i = ${#placed[@]} - 1; i >= 0; i--)); do
+        rm -rf "${placed[i]}" || true
+      done
+      for ((i = ${#bak_dst[@]} - 1; i >= 0; i--)); do
+        mv "${bak_src[i]}" "${bak_dst[i]}" || true
+      done
+    fi
+    rm -rf "$work" || true
+    return "$rc"
+  }
+  trap rollback_and_cleanup EXIT
+
+  mkdir -p \
+    "$stage/bin" \
+    "$stage/lib" \
+    "$stage/share/icons/hicolor/scalable/apps" \
+    "$stage/share/applications" \
+    "$stage/share/licenses" \
+    "$stage/share/doc"
+
+  install -m755 "$src/usr/bin/otozane" "$stage/bin/otozane"
+  install -m755 "$src/usr/bin/otozaned" "$stage/bin/otozaned"
+  cp -a "$src/usr/lib/otozane" "$stage/lib/otozane"
+  install -m644 "$src/usr/share/icons/hicolor/scalable/apps/otozane.svg" "$stage/share/icons/hicolor/scalable/apps/otozane.svg"
+  # Absolute Exec, so the menu entry works even when the prefix is not in PATH.
+  sed "s|^Exec=.*|Exec=$prefix/bin/otozane|" "$src/usr/share/applications/otozane.desktop" > "$stage/share/applications/otozane.desktop"
+  chmod 644 "$stage/share/applications/otozane.desktop"
+  cp -a "$src/usr/share/licenses/otozane" "$stage/share/licenses/otozane"
+  cp -a "$src/usr/share/doc/otozane" "$stage/share/doc/otozane"
+
+  idx=0
+  for rel in "${items[@]}"; do
+    dst="$prefix/$rel"
+    mkdir -p "$(dirname "$dst")"
+    if [[ -e "$dst" || -L "$dst" ]]; then
+      mkdir -p "$backup"
+      bak="$backup/$idx"
+      mv "$dst" "$bak"
+      bak_dst+=("$dst")
+      bak_src+=("$bak")
+      idx=$((idx + 1))
+    fi
+    mv "$stage/$rel" "$dst"
+    placed+=("$dst")
+  done
+
+  committed=1
   apps="$prefix/share/applications"
   icons="$prefix/share/icons/hicolor"
-  install -Dm755 "$src/usr/bin/otozane" "$prefix/bin/otozane"
-  install -Dm755 "$src/usr/bin/otozaned" "$prefix/bin/otozaned"
-  mkdir -p "$prefix/lib/otozane"
-  cp -a "$src/usr/lib/otozane/." "$prefix/lib/otozane/"
-  install -Dm644 "$src/usr/share/icons/hicolor/scalable/apps/otozane.svg" "$icons/scalable/apps/otozane.svg"
-  # Absolute Exec, so the menu entry works even when the prefix is not in PATH.
-  mkdir -p "$apps"
-  sed "s|^Exec=.*|Exec=$prefix/bin/otozane|" "$src/usr/share/applications/otozane.desktop" > "$apps/otozane.desktop"
-  for f in licenses/otozane doc/otozane; do
-    mkdir -p "$prefix/share/$f"
-    cp -a "$src/usr/share/$f/." "$prefix/share/$f/"
-  done
   command -v update-desktop-database >/dev/null && update-desktop-database "$apps" >/dev/null 2>&1 || true
   command -v gtk-update-icon-cache >/dev/null && gtk-update-icon-cache -q "$icons" >/dev/null 2>&1 || true
   echo "Installed Otozane into $prefix. Run: $prefix/bin/otozane"
-}
+)
 
 uninstall_files() {
   local prefix="$1"
