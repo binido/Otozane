@@ -173,7 +173,7 @@ fn read_scanner_output(
         return Err(Error::last_os_error());
     }
 
-    let limit = Instant::now() + Duration::from_secs(20);
+    let limit = Instant::now() + Duration::from_secs(30);
     let mut drain_limit = None;
     let mut output = Vec::new();
     let mut buffer = [0; 8192];

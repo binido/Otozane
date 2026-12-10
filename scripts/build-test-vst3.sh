@@ -23,3 +23,4 @@ git -C "$out" submodule update -q --init --recursive
 jobs="$(getconf _NPROCESSORS_ONLN)"
 make -C "$out/examples/Parameters" -j "$jobs" HAVE_OPENGL=false vst3
 make -C "$out/examples/Latency" -j "$jobs" HAVE_OPENGL=false vst3
+make -C "$out/examples/MidiThrough" -j "$jobs" HAVE_OPENGL=false vst3
