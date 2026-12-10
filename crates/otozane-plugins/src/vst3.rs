@@ -142,6 +142,7 @@ impl Module {
             String::new()
         };
         let f2 = f.cast::<IPluginFactory2>();
+        let host = ComWrapper::new(HostApp);
         let mut out = Vec::new();
         for i in 0..unsafe { f.countClasses() } {
             let (cid, category, name, vendor, sub) = if let Some(f2) = &f2 {
@@ -174,6 +175,23 @@ impl Module {
             }
             // Instruments cannot process a microphone.
             if sub.split('|').any(|s| s == "Instrument") {
+                continue;
+            }
+            // SAFETY: The scanner releases the component before the module and host.
+            let outputs = unsafe {
+                create_initialized_component(f, &cid, &host, &name)
+                    .ok()
+                    .map(|component| {
+                        let outputs = component.getBusCount(
+                            MediaTypes_::kAudio as i32,
+                            BusDirections_::kOutput as i32,
+                        );
+                        component.terminate();
+                        outputs
+                    })
+            };
+            // Classes that fail initialization still expose their load error when selected.
+            if outputs.is_some_and(|count| count <= 0) {
                 continue;
             }
             out.push((
@@ -602,6 +620,31 @@ fn host_unknown(host: &ComWrapper<HostApp>) -> *mut FUnknown {
         .map_or(std::ptr::null_mut(), |r| r.as_ptr() as *mut FUnknown)
 }
 
+/// # Safety
+/// The module and host must outlive the returned component.
+unsafe fn create_initialized_component(
+    factory: &ComPtr<IPluginFactory>,
+    cid: &TUID,
+    host: &ComWrapper<HostApp>,
+    name: &str,
+) -> Result<ComPtr<IComponent>, String> {
+    let mut obj = std::ptr::null_mut();
+    unsafe {
+        let r = factory.createInstance(
+            cid.as_ptr(),
+            IComponent::IID.as_ptr() as *const c_char,
+            &mut obj,
+        );
+        let component = ComPtr::from_raw(obj as *mut IComponent)
+            .filter(|_| r == kResultOk)
+            .ok_or_else(|| format!("cannot create '{name}'"))?;
+        if !ok(component.initialize(host_unknown(host))) {
+            return Err("component initialization failed".into());
+        }
+        Ok(component)
+    }
+}
+
 fn arrangement_channels(a: SpeakerArrangement) -> usize {
     a.count_ones() as usize
 }
@@ -633,19 +676,9 @@ pub fn instantiate(
     let cid = parse_uid(&plugin.uid).ok_or("invalid plugin id")?;
     let host = ComWrapper::new(HostApp);
     let factory = module.factory();
+    // SAFETY: The module and host stay alive during construction and move into Inner on success.
     unsafe {
-        let mut obj = std::ptr::null_mut();
-        let r = factory.createInstance(
-            cid.as_ptr(),
-            IComponent::IID.as_ptr() as *const c_char,
-            &mut obj,
-        );
-        let component = ComPtr::from_raw(obj as *mut IComponent)
-            .filter(|_| r == kResultOk)
-            .ok_or_else(|| format!("cannot create '{}'", plugin.name))?;
-        if !ok(component.initialize(host_unknown(&host))) {
-            return Err("component initialization failed".into());
-        }
+        let component = create_initialized_component(factory, &cid, &host, &plugin.name)?;
         let processor = match component.cast::<IAudioProcessor>() {
             Some(p) => p,
             None => {

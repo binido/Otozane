@@ -17,6 +17,7 @@ use std::time::Duration;
 /// swapping the chain. A capture callback may carry a full 1024-frame block
 /// (21.3 ms at 48 kHz), so the previous 15 ms could swap before the fade ran.
 const FADE_OUT_WAIT: Duration = Duration::from_millis(25);
+pub(crate) const PLUGIN_CACHE_FILE: &str = "plugins-v2.json";
 
 pub struct Service {
     pub ctl: Controller,
@@ -60,7 +61,7 @@ fn free_profile_name(store: &Store, base: &str) -> String {
 
 impl Service {
     pub fn new(ctl: Controller, backend: Backend, store: Store, settings: Settings) -> Self {
-        let cache = store.dir().join("plugins.json");
+        let cache = store.dir().join(PLUGIN_CACHE_FILE);
         let scan = match std::fs::read_to_string(&cache) {
             Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
                 // A truncated or old-schema cache must not suppress a rescan.
@@ -479,7 +480,7 @@ impl Service {
         }
         let scan = self.scan.clone();
         let dirs = otozane_plugins::search_dirs(&self.settings.plugin_dirs);
-        let cache = self.store.dir().join("plugins.json");
+        let cache = self.store.dir().join(PLUGIN_CACHE_FILE);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancelled = cancel.clone();
         let thread = std::thread::spawn(move || {

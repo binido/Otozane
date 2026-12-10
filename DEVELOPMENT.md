@@ -106,7 +106,7 @@ release checks. These need a real machine before a release can be called ready:
 | `scripts/screenshot.sh OUT.png [page] [dark\|light]` | Renders the UI and saves a screenshot (uses `OTOZANE_SCREENSHOT`, `OTOZANE_PAGE`, `OTOZANE_THEME`; `OTOZANE_SCREENSHOT_SIZE=720x480` sets the window size). |
 | `scripts/icons.py` | Regenerates the Lucide font subset and `src/icons.rs`. |
 | `scripts/fetch-ysfx.sh [OUT_DIR]` | Fetches the pinned ysfx commit with its submodules (default `third_party/ysfx`) and applies the tracked source-budget patch. `otozane-plugins/build.rs` applies the same patch idempotently and builds with CMake; without the sources JSFX plugins fail to load with "built without JSFX support". |
-| `scripts/build-test-vst3.sh` | Builds the pinned ISC-licensed DPF Parameters and Latency examples as native VST3 fixtures under `third_party/dpf-test/bin`. |
+| `scripts/build-test-vst3.sh` | Builds the pinned ISC-licensed DPF Parameters, Latency, and MidiThrough examples as native VST3 fixtures under `third_party/dpf-test/bin`. |
 | `scripts/build-hush.sh [OUT_DIR]` | Builds `libweya_nc.so` from the pinned Hush commit and copies it with the model and licences (default `third_party/hush`). `OTOZANE_HUSH_DIR` points the service at another directory. |
 | `scripts/publish-release.py` | Prepares `PKGBUILD` and `SHA256SUMS` (`prepare`), then stages assets in a GitHub draft release, reconciles missing or mismatched draft assets idempotently, verifies every remote asset and checksum, and promotes the draft (`publish`, with `--dry-run` support). |
 

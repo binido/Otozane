@@ -12,7 +12,7 @@ use otozane_pipewire as backend;
 use otozane_core::config::Profile;
 use otozane_core::protocol::{self, Request, Response};
 use otozane_core::{SAMPLE_RATE, engine};
-use service::Service;
+use service::{PLUGIN_CACHE_FILE, Service};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
@@ -213,7 +213,7 @@ fn start_processing() -> Result<Service, Box<dyn std::error::Error>> {
     let mut svc = Service::new(ctl, backend, store, settings);
     // Also makes sure the active profile exists on disk.
     svc.apply_chain(profile.chain)?;
-    if !svc.store.dir().join("plugins.json").exists() {
+    if !svc.store.dir().join(PLUGIN_CACHE_FILE).exists() {
         svc.start_scan();
     }
     Ok(svc)
