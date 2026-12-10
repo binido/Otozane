@@ -1,8 +1,8 @@
 use otozane_core::config::PluginRef;
 use otozane_plugins::{instantiate, scan_bundle};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-fn fixture(bundle: &str, name: &str) -> Option<PluginRef> {
+fn fixture_path(bundle: &str) -> Option<PathBuf> {
     let path = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../third_party/dpf-test/bin")
         .join(bundle);
@@ -16,6 +16,11 @@ fn fixture(bundle: &str, name: &str) -> Option<PluginRef> {
         return None;
     }
 
+    Some(path)
+}
+
+fn fixture(bundle: &str, name: &str) -> Option<PluginRef> {
+    let path = fixture_path(bundle)?;
     let plugins = scan_bundle(&path).unwrap();
     let plugin = plugins
         .into_iter()
@@ -23,6 +28,14 @@ fn fixture(bundle: &str, name: &str) -> Option<PluginRef> {
         .unwrap_or_else(|| panic!("{name} missing from {}", path.display()))
         .plugin;
     Some(plugin)
+}
+
+#[test]
+fn midi_only_vst3_is_excluded_from_discovery() {
+    let Some(path) = fixture_path("d_midiThrough.vst3") else {
+        return;
+    };
+    assert!(scan_bundle(&path).unwrap().is_empty());
 }
 
 #[test]

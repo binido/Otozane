@@ -62,7 +62,7 @@ instantiation and verify any bundle executable the adapter can locate.
 
 Run native discovery that loads plugin code in isolated scanner helpers. Use
 one helper per candidate file, bundle or AU component identity. The existing
-`otozaned --scan BUNDLE` VST3 entry point uses a 20-second timeout, a 1 MiB
+`otozaned --scan BUNDLE` VST3 entry point uses a 30-second timeout, a 1 MiB
 stdout cap, a 250 ms post-exit drain window (so descendants holding stdout
 open cannot stall a scan), and kills and reaps a cancelled, over-budget or
 timed-out helper. Preserve `otozaned --scan BUNDLE` for VST3, add a
@@ -80,7 +80,7 @@ inventory with its `scanning` flag. Keep the previous inventory while scanning
 and after a cancelled or globally failed scan. In a completed scan, publish
 good results alongside per-candidate errors. Replace a removed or rejected
 candidate with its observed result while retaining every working candidate.
-Write `plugins.json` atomically (`PluginList` with `scanning`, `dirs`,
+Write the versioned plugin cache atomically (`PluginList` with `scanning`, `dirs`,
 `plugins`, and `errors`); if an existing cache is unreadable or uses an
 incompatible schema on startup, remove it and trigger a rescan. A scan leaves
 running instances alone.
@@ -143,7 +143,7 @@ explicit audio-only filtering rules:
 
 | Format (`token`, module) | Linux x86_64 and aarch64 | macOS arm64 | Plugin UID, parameter keys and audio-only filter | State and initial latency |
 | --- | --- | --- | --- | --- |
-| VST3 (`vst3`, `vst3.rs` + `vst3/{linux,macos,macho}.rs`) | Retain `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` and `Contents/<arch>-linux/*.so`. | Retain `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3`. Resolve `CFBundleExecutable` under `Contents/MacOS` with Mach-O host-slice validation. [Steinberg bundle layout](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/Locations%2BFormat/Plugin%2BFormat.html) | Preserve 32-hex-digit class ID and decimal `ParamID` strings. Admit `Audio Module Class`, exclude `Instrument` subcategory. | Preserve u32 LE component length, component bytes, then controller bytes. Read `getLatencySamples` after activation. |
+| VST3 (`vst3`, `vst3.rs` + `vst3/{linux,macos,macho}.rs`) | Retain `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` and `Contents/<arch>-linux/*.so`. | Retain `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3`. Resolve `CFBundleExecutable` under `Contents/MacOS` with Mach-O host-slice validation. [Steinberg bundle layout](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/Locations%2BFormat/Plugin%2BFormat.html) | Preserve 32-hex-digit class ID and decimal `ParamID` strings. Admit `Audio Module Class`. Exclude `Instrument` and components that report no audio output bus after initialization. | Preserve u32 LE component length, component bytes, then controller bytes. Read `getLatencySamples` after activation. |
 | CLAP (`clap`, `clap.rs`) | Add `~/.clap`, `/usr/lib/clap`. | Add `~/Library/Audio/Plug-Ins/CLAP` and `/Library/Audio/Plug-Ins/CLAP`. | Descriptor ID and decimal `clap_id` for parameters. Search `CLAP_PATH` as additional roots on both OSes. Admit `audio-effect` plugins with audio I/O ports; exclude `instrument` and MIDI/note-only plugins. [CLAP entry contract](https://github.com/free-audio/clap/blob/main/include/clap/entry.h) | Use the state extension when available and save explicit parameters independently. Read the latency extension when present. |
 | Audio Units (`au`, `au.rs`) | Format unavailable (out of scope). | Enumerate native registered AUv2 audio effects. Standard installation roots are `~/Library/Audio/Plug-Ins/Components` and `/Library/Audio/Plug-Ins/Components`. Use the registry for discovery. [Apple Audio Components](https://developer.apple.com/documentation/audiotoolbox/audio-components) | Component type/subtype/manufacturer tuple and parameter scope/element/ID tuple. Admit `kAudioUnitType_Effect` (`aufx`) with usable audio I/O; exclude instruments, generators, and mixers. | Persist class info when supported. Convert reported latency in seconds to frames at 48 kHz. AUv3 extensions need a separate lifecycle design. |
 | LV2 (`lv2`, `lv2.rs`) | Add `~/.lv2`, `/usr/local/lib/lv2`, `/usr/lib/lv2`. | Add `~/Library/Audio/Plug-Ins/LV2`, `/Library/Audio/Plug-Ins/LV2`, `/usr/local/lib/lv2`, `/usr/lib/lv2`. | Plugin URI and port symbol. If set, `LV2_PATH` replaces defaults, plus `plugin_dirs`. Admit plugins with audio input and output ports; exclude `lv2:InstrumentPlugin` and MIDI-only classes. [LV2 directory layout](https://lv2plug.in/pages/filesystem-hierarchy-standard.html) | Save supported portable State extension data plus explicit control values. Keep state needing unsupported external files out of the support claim. Read a designated latency port after priming off the callback when required. [State](https://lv2plug.in/c/html/group__state.html) · [Ports](https://lv2plug.in/ns/lv2core) |

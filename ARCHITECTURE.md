@@ -290,10 +290,14 @@ teardown).
 - **Scanning** looks in `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` on
   Linux, `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3` on
   macOS, plus the `plugin_dirs` setting. Identical resolved bundle paths are
-  deduplicated. Each bundle is loaded by a separate `otozaned --scan BUNDLE`
-  process with a 20 s timeout, so a plugin that crashes or hangs while loading
-  only fails its own entry. Results are cached in `plugins.json` in the config
-  directory; the service scans on first start and on request.
+  deduplicated. Each bundle is scanned by a separate `otozaned --scan BUNDLE`
+  process with a 30 s timeout. A crash or timeout discards every result from
+  that bundle. The scanner continues with the remaining bundles. It omits
+  successfully initialized VST3 classes with no audio output buses. Classes
+  that fail creation or initialization stay listed so selecting them can
+  show the load error.
+  Results are stored in a versioned cache in the config directory. The
+  service scans when that cache is absent and on request.
 - **Instances run inside `otozaned`.** There is no crash isolation: a plugin
   that crashes during processing stops the service (PipeWire then removes the
   virtual microphone on Linux; on macOS the HAL driver outputs silence).
