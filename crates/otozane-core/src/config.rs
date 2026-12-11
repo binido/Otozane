@@ -29,6 +29,7 @@ pub struct EffectConfig {
 pub enum PluginFormat {
     Vst3,
     Jsfx,
+    Clap,
 }
 
 impl PluginFormat {
@@ -36,6 +37,7 @@ impl PluginFormat {
         match self {
             PluginFormat::Vst3 => "VST3",
             PluginFormat::Jsfx => "JSFX",
+            PluginFormat::Clap => "CLAP",
         }
     }
 }
@@ -46,7 +48,7 @@ pub struct PluginRef {
     pub format: PluginFormat,
     /// Bundle or script path.
     pub path: String,
-    /// Class id inside the file (VST3: 32 hex digits).
+    /// Class or descriptor ID inside the file (JSFX uses an empty ID).
     pub uid: String,
     pub name: String,
     #[serde(default)]

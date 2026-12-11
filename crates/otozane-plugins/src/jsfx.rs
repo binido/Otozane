@@ -34,8 +34,13 @@ pub fn find_scripts(dir: &Path) -> Vec<PathBuf> {
                 continue;
             };
             if ft.is_dir() {
-                // VST3 bundles share the search directories.
-                if depth < 4 && p.extension().is_none_or(|x| x != "vst3") {
+                // Native plugin bundles share the search directories.
+                if depth < 4
+                    && !p
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .is_some_and(|ext| matches!(ext, "vst3" | "clap" | "lv2" | "component"))
+                {
                     walk(&p, depth + 1, out);
                 }
             } else if ft.is_file()

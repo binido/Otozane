@@ -66,20 +66,21 @@ Scope:
 | Voice preset | Gain, RNNoise with voice detection, gate, compressor, limiter. Default for new setups; **Profiles → Presets** creates it as a new profile. |
 | Profiles | Create, rename, delete, switch, export to and import from `.toml`. The active profile is saved automatically. |
 | VST3 plugins | Native Linux and macOS (Apple Silicon) `.vst3` bundles (for example `lsp-plugins-vst3` on Linux, or arm64/universal bundles in `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3` on macOS). Plugin browser with search, parameters, state stored in profiles. |
+| CLAP plugins | Native Linux and Apple Silicon macOS audio effects with a single mono or stereo input and output. Search `~/.clap` and `/usr/lib/clap` on Linux, `~/Library/Audio/Plug-Ins/CLAP` and `/Library/Audio/Plug-Ins/CLAP` on macOS, and extra roots from `CLAP_PATH`. Profiles retain parameters and supported plugin state. |
 | JSFX plugins | Scripts from `~/.config/REAPER/Effects` (macOS: `~/Library/Application Support/REAPER/Effects`) and the plugin directories, run through ysfx. Sliders as parameters, state stored in profiles. No graphics (`@gfx`) or MIDI. |
 | Desktop app | egui. Light, dark and system themes, level meters, diagnostics. |
 | Tray | StatusNotifierItem. Shows the service state, switches the mode, shows or hides the window, quits the app. Requires a tray host such as Waybar, KDE or Noctalia. |
 
 Limitations:
 
-- VST3 plugins are scanned in separate processes but run inside the service.
+- VST3 and CLAP plugins are scanned in separate processes but run inside the service.
   A plugin that crashes during processing stops the service.
 - VST2 plugins are not supported. Steinberg discontinued the VST2 SDK and
   stopped issuing new VST2 host licenses in October 2018, and native Apple
   Silicon VST2 support was never standardized. Use VST3 or JSFX instead (with
-  CLAP, Audio Units, LV2, and LADSPA planned for 1.0). See
+  Audio Units, LV2, and LADSPA planned for 1.0). See
   [docs/vst2-decision.md](docs/vst2-decision.md).
-- Not implemented: CLAP, plugin editor windows. See [PLAN.md](PLAN.md).
+- Use Otozane's effect cards to edit plugins. Plugin editor windows are deferred. See [PLAN.md](PLAN.md).
 
 ## Interface
 

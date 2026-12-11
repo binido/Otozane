@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds pinned DPF examples for the native VST3 integration tests.
+# Builds pinned DPF examples for the native VST3 and CLAP integration tests.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,6 +21,6 @@ if [[ ! -d "$out/.git" || "$(git -C "$out" rev-parse HEAD)" != "$commit" ]]; the
 fi
 git -C "$out" submodule update -q --init --recursive
 jobs="$(getconf _NPROCESSORS_ONLN)"
-make -C "$out/examples/Parameters" -j "$jobs" HAVE_OPENGL=false vst3
-make -C "$out/examples/Latency" -j "$jobs" HAVE_OPENGL=false vst3
-make -C "$out/examples/MidiThrough" -j "$jobs" HAVE_OPENGL=false vst3
+make -C "$out/examples/Parameters" -j "$jobs" HAVE_OPENGL=false vst3 clap
+make -C "$out/examples/Latency" -j "$jobs" HAVE_OPENGL=false vst3 clap
+make -C "$out/examples/MidiThrough" -j "$jobs" HAVE_OPENGL=false vst3 clap

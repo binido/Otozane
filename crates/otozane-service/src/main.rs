@@ -17,8 +17,8 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::time::{Duration, Instant};
 
 /// Requests larger than this are rejected (a full chain is a few KiB).
 const MAX_LINE: u64 = 1 << 20;
@@ -30,9 +30,10 @@ enum State {
     Exiting,
 }
 
-struct Session {
-    state: Mutex<State>,
-    changed: Condvar,
+struct Command {
+    request: Request,
+    reply: mpsc::Sender<Response>,
+    shutdown_written: Option<Receiver<()>>,
 }
 
 impl State {
@@ -53,22 +54,13 @@ fn main() {
     if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
             "--version" => println!("otozaned {}", env!("CARGO_PKG_VERSION")),
-            // Plugin scan helper, started by the service once per bundle.
-            "--scan" => {
-                let path = std::env::args_os()
-                    .nth(2)
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_default();
-                match otozane_plugins::scan_bundle(&path) {
-                    Ok(list) => println!("{}", serde_json::to_string(&list).unwrap_or_default()),
-                    Err(e) => {
-                        println!("error: {e}");
-                        std::process::exit(1);
-                    }
-                }
+            // The helper has one target and its own process-wide main thread.
+            "--scan" => scan_helper(2, otozane_plugins::scan_bundle),
+            "--scan-format" if std::env::args().nth(2).as_deref() == Some("clap") => {
+                scan_helper(3, otozane_plugins::clap::scan)
             }
             _ => println!(
-                "Usage: otozaned [--version | --scan BUNDLE]\n\nRuns the Otozane audio service."
+                "Usage: otozaned [--version | --scan BUNDLE | --scan-format clap TARGET]\n\nRuns the Otozane audio service."
             ),
         }
         return;
@@ -76,6 +68,25 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("otozaned: {e}");
         std::process::exit(1);
+    }
+}
+
+fn scan_helper(
+    path_index: usize,
+    scan: impl FnOnce(&std::path::Path) -> Result<Vec<otozane_core::protocol::PluginInfo>, String>,
+) {
+    let path = std::env::args_os()
+        .nth(path_index)
+        .map(std::path::PathBuf::from);
+    match path
+        .ok_or_else(|| "missing plugin path".into())
+        .and_then(|path| scan(&path))
+    {
+        Ok(list) => println!("{}", serde_json::to_string(&list).unwrap_or_default()),
+        Err(error) => {
+            println!("error: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -96,43 +107,63 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     backend::start_virtual_microphone();
 
-    let session = Arc::new(Session {
-        state: Mutex::new(State::Active(Box::new(start_processing()?))),
-        changed: Condvar::new(),
-    });
+    let mut state = State::Active(Box::new(start_processing()?));
+    let (sender, commands) = mpsc::sync_channel(64);
     eprintln!(
         "otozaned {} listening on {}",
         env!("CARGO_PKG_VERSION"),
         path.display()
     );
-
-    let accept_session = session.clone();
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            let session = accept_session.clone();
+            let sender = sender.clone();
             std::thread::spawn(move || {
-                if let Err(e) = serve(conn, &session) {
+                if let Err(e) = serve(conn, &sender) {
                     eprintln!("client error: {e}");
                 }
             });
         }
     });
 
+    // Keep service commands, plugin callbacks and resource reclamation on the
+    // main thread. Socket reads and writes stay on the connection threads.
     #[cfg(target_os = "linux")]
-    let mut checked = std::time::Instant::now();
-    let mut state = session.state.lock().unwrap();
-    while let Some(wait) = state.tick() {
-        #[cfg(target_os = "linux")]
-        if checked.elapsed() >= Duration::from_secs(1) {
-            // The microphone follows this process when a package removes its binary.
-            if !executable.exists() {
-                *state = State::Exiting;
-                break;
+    let mut checked = Instant::now();
+    let mut next_tick = Instant::now();
+    loop {
+        if Instant::now() >= next_tick {
+            let Some(wait) = state.tick() else { break };
+            next_tick = Instant::now() + wait;
+            #[cfg(target_os = "linux")]
+            if checked.elapsed() >= Duration::from_secs(1) {
+                // A package can remove the executable while the service is running.
+                if !executable.exists() {
+                    break;
+                }
+                checked = Instant::now();
             }
-            checked = std::time::Instant::now();
         }
-        state = session.changed.wait_timeout(state, wait).unwrap().0;
+        let command =
+            match commands.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+                Ok(command) => command,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            };
+        if matches!(command.request, Request::Start | Request::Shutdown) {
+            next_tick = Instant::now();
+        }
+        let response = state.handle(command.request);
+        let _ = command.reply.send(response);
+        if matches!(state, State::Exiting) {
+            // Give the connection time to deliver the final reply before exiting.
+            if let Some(written) = command.shutdown_written {
+                let _ = written.recv_timeout(Duration::from_millis(250));
+            }
+            break;
+        }
     }
+    drop(state);
+    otozane_plugins::clap::collect_retired();
     let _ = std::fs::remove_file(&path);
     Ok(())
 }
@@ -219,35 +250,30 @@ fn start_processing() -> Result<Service, Box<dyn std::error::Error>> {
     Ok(svc)
 }
 
-impl Session {
-    fn handle(&self, req: Request, writer: &mut UnixStream) -> std::io::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        let response = match &mut *state {
-            State::Active(svc) => {
+impl State {
+    fn handle(&mut self, req: Request) -> Response {
+        match self {
+            Self::Active(svc) => {
                 let shutdown = req == Request::Shutdown;
                 let response = svc.handle(req);
                 if shutdown {
                     #[cfg(target_os = "linux")]
                     let next = if svc.settings.stop_on_close {
-                        State::Holding
+                        Self::Holding
                     } else {
-                        State::Exiting
+                        Self::Exiting
                     };
                     #[cfg(target_os = "macos")]
-                    let next = State::Exiting;
-                    *state = next;
-                    // Send the reply before the main thread can exit.
-                    let result = write_response(writer, &response);
-                    self.changed.notify_one();
-                    return result;
+                    let next = Self::Exiting;
+                    *self = next;
+                    otozane_plugins::clap::collect_retired();
                 }
                 response
             }
             #[cfg(target_os = "linux")]
-            State::Holding if req == Request::Start => match start_processing() {
+            Self::Holding if req == Request::Start => match start_processing() {
                 Ok(svc) => {
-                    *state = State::Active(Box::new(svc));
-                    self.changed.notify_one();
+                    *self = Self::Active(Box::new(svc));
                     Response::Ok
                 }
                 Err(e) => Response::Error {
@@ -255,15 +281,13 @@ impl Session {
                 },
             },
             #[cfg(target_os = "linux")]
-            State::Holding => Response::Stopped,
-            State::Exiting => Response::Stopped,
-        };
-        drop(state);
-        write_response(writer, &response)
+            Self::Holding => Response::Stopped,
+            Self::Exiting => Response::Stopped,
+        }
     }
 }
 
-fn serve(conn: UnixStream, session: &Session) -> std::io::Result<()> {
+fn serve(conn: UnixStream, sender: &SyncSender<Command>) -> std::io::Result<()> {
     let mut writer = conn.try_clone()?;
     let mut reader = BufReader::new(conn);
     loop {
@@ -276,7 +300,30 @@ fn serve(conn: UnixStream, session: &Session) -> std::io::Result<()> {
             return Err(std::io::Error::other("request too long"));
         }
         match serde_json::from_str::<Request>(&line) {
-            Ok(req) => session.handle(req, &mut writer)?,
+            Ok(request) => {
+                let (reply, response) = mpsc::channel();
+                let (written, shutdown_written) = if request == Request::Shutdown {
+                    let (tx, rx) = mpsc::channel();
+                    (Some(tx), Some(rx))
+                } else {
+                    (None, None)
+                };
+                sender
+                    .send(Command {
+                        request,
+                        reply,
+                        shutdown_written,
+                    })
+                    .map_err(|_| std::io::Error::other("service stopped"))?;
+                let response = response
+                    .recv()
+                    .map_err(|_| std::io::Error::other("service stopped"))?;
+                let result = write_response(&mut writer, &response);
+                if let Some(written) = written {
+                    let _ = written.send(());
+                }
+                result?;
+            }
             Err(e) => write_response(
                 &mut writer,
                 &Response::Error {
