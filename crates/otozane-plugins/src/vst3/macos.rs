@@ -82,13 +82,17 @@ impl Drop for Bundle {
 
 /// Executable of a VST3 bundle, checked to lie inside its `Contents/MacOS`.
 pub fn binary_path(bundle: &Path) -> Result<PathBuf, String> {
-    resolve(bundle).map(|(_, exe)| exe)
+    resolve(bundle, "VST3").map(|(_, exe)| exe)
 }
 
-fn resolve(bundle: &Path) -> Result<(Bundle, PathBuf), String> {
+pub(crate) fn clap_binary_path(bundle: &Path) -> Result<PathBuf, String> {
+    resolve(bundle, "CLAP").map(|(_, exe)| exe)
+}
+
+fn resolve(bundle: &Path, format: &str) -> Result<(Bundle, PathBuf), String> {
     if !bundle.is_dir() {
         return Err(if bundle.exists() {
-            "not a VST3 bundle: expected a .vst3 directory with Contents/MacOS".into()
+            format!("not a {format} bundle: expected a directory with Contents/MacOS")
         } else {
             format!("{} does not exist", bundle.display())
         });
@@ -96,7 +100,7 @@ fn resolve(bundle: &Path) -> Result<(Bundle, PathBuf), String> {
     let macos = bundle.join("Contents/MacOS");
     if !macos.is_dir() {
         return Err(format!(
-            "not a macOS VST3 bundle: missing {}",
+            "not a macOS {format} bundle: missing {}",
             macos.display()
         ));
     }
@@ -142,7 +146,7 @@ pub struct Library {
 
 impl Library {
     pub fn open(path: &Path) -> Result<Library, String> {
-        let (bundle, exe) = resolve(path)?;
+        let (bundle, exe) = resolve(path, "VST3")?;
         let host = Arch::host().ok_or("VST3 hosting is not supported on this CPU")?;
         macho::check_file(&exe, host)?;
         // SAFETY: loading a plugin runs its initializers. This is the
