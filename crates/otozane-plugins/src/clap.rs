@@ -474,7 +474,8 @@ impl Native {
             }
             let info = unsafe { info.assume_init() };
             let span = info.max_value - info.min_value;
-            if info.flags & (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY) != 0
+            if info.flags & (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY | CLAP_PARAM_IS_BYPASS)
+                != 0
                 || info.id == CLAP_INVALID_ID
                 || !span.is_finite()
                 || span <= 0.0
