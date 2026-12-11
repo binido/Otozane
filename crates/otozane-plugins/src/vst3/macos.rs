@@ -49,7 +49,7 @@ impl Bundle {
             }
             let bundle = CFBundleCreate(std::ptr::null(), url);
             CFRelease(url);
-            (!bundle.is_null()).then_some(Bundle(bundle))
+            (!bundle.is_null()).then(|| Bundle(bundle))
         }
     }
 
@@ -309,6 +309,12 @@ mod tests {
         std::fs::write(dir.path().join("Outside"), b"x").unwrap();
         let b = bundle(dir.path(), Some("../../../Outside"), &[]);
         assert!(binary_path(&b).is_err());
+    }
+
+    #[test]
+    fn missing_bundle_returns_none_without_releasing_null() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(Bundle::create(&dir.path().join("Missing.clap")).is_none());
     }
 
     #[test]

@@ -30,6 +30,19 @@ fn plugin(name: &str) -> Option<PluginRef> {
 }
 
 #[test]
+fn rejects_a_non_utf8_plugin_path() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::path::Path;
+
+    let path = Path::new(OsStr::from_bytes(b"/tmp/invalid-\xff.clap"));
+    assert_eq!(
+        clap::scan(path).unwrap_err(),
+        "plugin path is not valid UTF-8"
+    );
+}
+
+#[test]
 fn midi_only_is_not_an_audio_effect() {
     let Some(path) = fixture("d_midiThrough.clap") else {
         return;

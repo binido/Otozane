@@ -79,6 +79,7 @@ pub(crate) fn find_bundles(root: &Path) -> Vec<PathBuf> {
 /// Called in the scanner subprocess, where loading and initialization can fail
 /// without interrupting the audio service.
 pub fn scan(path: &Path) -> Result<Vec<PluginInfo>, String> {
+    let locator = path.to_str().ok_or("plugin path is not valid UTF-8")?;
     let module = Module::load(path)?;
     let mut plugins = Vec::new();
     let mut first_error = None;
@@ -99,7 +100,7 @@ pub fn scan(path: &Path) -> Result<Vec<PluginInfo>, String> {
         }
         let plugin = PluginRef {
             format: PluginFormat::Clap,
-            path: path.display().to_string(),
+            path: locator.to_owned(),
             uid: descriptor.id.to_string_lossy().into_owned(),
             name: descriptor.name,
             vendor: descriptor.vendor,
@@ -268,7 +269,7 @@ struct Native {
     ptr: NonNull<clap_plugin>,
     host: Box<clap_host>,
     host_data: Box<HostData>,
-    _module: Rc<Module>,
+    _module: Option<Rc<Module>>,
     audio: Weak<AudioLease>,
     active: bool,
     processing: bool,
@@ -299,7 +300,7 @@ impl Native {
             ptr,
             host,
             host_data,
-            _module: module,
+            _module: Some(module),
             audio: Weak::new(),
             active: false,
             processing: false,
@@ -379,8 +380,8 @@ impl Native {
             && let (Some(count), Some(get), Some(select)) =
                 (config.count, config.get, config.select)
         {
-            let mut preferred = None;
-            let mut fallback = None;
+            let mut preferred = Vec::new();
+            let mut fallback = Vec::new();
             for index in 0..unsafe { count(self.plugin()) }.min(128) {
                 let mut info = MaybeUninit::zeroed();
                 if !unsafe { get(self.plugin(), index, info.as_mut_ptr()) } {
@@ -395,16 +396,27 @@ impl Native {
                     && matches!(info.main_input_channel_count, 1 | 2)
                 {
                     if info.main_input_channel_count as usize == desired {
-                        preferred = Some(info.id);
-                        break;
+                        preferred.push(info.id);
+                    } else {
+                        fallback.push(info.id);
                     }
-                    fallback = Some(info.id);
                 }
             }
-            if let Some(id) = preferred.or_else(|| current.is_none().then_some(fallback).flatten())
-            {
-                // A failed selection leaves the previous layout in place.
+            for id in preferred {
+                // A failed selection can leave a supported layout in place.
                 unsafe { select(self.plugin(), id) };
+                if self.port_channels() == Some(desired) {
+                    return Ok(desired);
+                }
+            }
+            if let Some(channels) = self.port_channels() {
+                return Ok(channels);
+            }
+            for id in fallback {
+                unsafe { select(self.plugin(), id) };
+                if let Some(channels) = self.port_channels() {
+                    return Ok(channels);
+                }
             }
         }
         self.port_channels().ok_or_else(|| {
@@ -473,18 +485,26 @@ impl Native {
                 continue;
             }
             let info = unsafe { info.assume_init() };
+            if info.id == CLAP_INVALID_ID || info.flags & CLAP_PARAM_IS_READONLY != 0 {
+                continue;
+            }
+            let bypass = info.flags & CLAP_PARAM_IS_BYPASS != 0;
             let span = info.max_value - info.min_value;
-            if info.flags & (CLAP_PARAM_IS_HIDDEN | CLAP_PARAM_IS_READONLY | CLAP_PARAM_IS_BYPASS)
-                != 0
-                || info.id == CLAP_INVALID_ID
-                || !span.is_finite()
-                || span <= 0.0
-                || !info.default_value.is_finite()
+            if !bypass
+                && (info.flags & CLAP_PARAM_IS_HIDDEN != 0
+                    || !span.is_finite()
+                    || span <= 0.0
+                    || !info.default_value.is_finite())
             {
                 continue;
             }
             if !seen.insert(info.id) {
                 return Err("CLAP effect repeats a parameter ID".into());
+            }
+            if bypass {
+                // A restored state may have enabled native bypass. The chain owns bypass.
+                events.push(audio::event(info.id, 0.0));
+                continue;
             }
             let stepped = info.flags & CLAP_PARAM_IS_STEPPED != 0;
             let param = Parameter {
@@ -503,9 +523,7 @@ impl Native {
             let key = info.id.to_string();
             let initial = if let Some(&value) = saved.get(&key).filter(|value| value.is_finite()) {
                 let value = value.clamp(0.0, 1.0);
-                if info.flags & CLAP_PARAM_REQUIRES_PROCESS == 0 {
-                    events.push(param.event(param.plain(value)));
-                }
+                events.push(param.event(param.plain(value)));
                 value
             } else {
                 param.normalize(current)
@@ -524,12 +542,12 @@ impl Native {
             params.push(param);
             values.push(initial);
         }
-        if let Some(flush) = ext.flush
-            && !events.is_empty()
-        {
+        if !events.is_empty() {
+            let flush = ext.flush.ok_or("missing CLAP parameter flush")?;
             let mut events = events.as_slice();
-            // SAFETY: this is an inactive instance on the main thread and the event
-            // list is valid for this synchronous flush only.
+            // SAFETY: this is an inactive instance on the main thread, so flush
+            // also accepts parameters that require process events once active.
+            // The event list is only valid for this synchronous call.
             unsafe {
                 flush(
                     self.plugin(),
@@ -712,4 +730,379 @@ impl Drop for Retired {
 /// Reclaim instances after their processors have left the engine.
 pub fn collect_retired() {
     RETIRED.with_borrow_mut(|retired| retired.0.retain(|native| native.audio.strong_count() > 0));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap_sys::events::{
+        CLAP_EVENT_PARAM_VALUE, clap_event_param_value, clap_input_events, clap_output_events,
+    };
+    use clap_sys::id::clap_id;
+    use clap_sys::plugin::clap_plugin_descriptor;
+    use clap_sys::process::CLAP_PROCESS_CONTINUE;
+    use std::ptr::null_mut;
+
+    struct FakeState {
+        channels: u32,
+        configs: &'static [(clap_id, u32, bool)],
+        bypass: f64,
+        bypass_hidden: bool,
+        latency: u32,
+        flushed: Vec<(clap_id, f64)>,
+        active: bool,
+    }
+
+    #[repr(C)]
+    struct FakePlugin {
+        plugin: clap_plugin,
+        state: FakeState,
+    }
+
+    static DESCRIPTOR: clap_plugin_descriptor = clap_plugin_descriptor {
+        clap_version: CLAP_VERSION,
+        id: c"test.otozane.fake".as_ptr(),
+        name: c"Fake CLAP".as_ptr(),
+        vendor: c"Otozane".as_ptr(),
+        url: null(),
+        manual_url: null(),
+        support_url: null(),
+        version: c"1".as_ptr(),
+        description: null(),
+        features: null(),
+    };
+
+    unsafe fn fake_state<'a>(plugin: *const clap_plugin) -> &'a mut FakeState {
+        unsafe { &mut *(*plugin).plugin_data.cast::<FakeState>() }
+    }
+
+    unsafe extern "C" fn fake_init(_: *const clap_plugin) -> bool {
+        true
+    }
+
+    unsafe extern "C" fn fake_destroy(plugin: *const clap_plugin) {
+        // SAFETY: constructed via Box::into_raw in fake_native.
+        let _ = unsafe { Box::from_raw(plugin.cast_mut().cast::<FakePlugin>()) };
+    }
+
+    unsafe extern "C" fn fake_activate(plugin: *const clap_plugin, _: f64, _: u32, _: u32) -> bool {
+        unsafe { fake_state(plugin) }.active = true;
+        true
+    }
+
+    unsafe extern "C" fn fake_deactivate(plugin: *const clap_plugin) {
+        unsafe { fake_state(plugin) }.active = false;
+    }
+
+    unsafe extern "C" fn fake_start(_: *const clap_plugin) -> bool {
+        true
+    }
+
+    unsafe extern "C" fn fake_stop(_: *const clap_plugin) {}
+
+    unsafe extern "C" fn fake_process(
+        _: *const clap_plugin,
+        _: *const clap_process,
+    ) -> clap_process_status {
+        CLAP_PROCESS_CONTINUE
+    }
+
+    unsafe extern "C" fn fake_port_count(_: *const clap_plugin, _: bool) -> u32 {
+        1
+    }
+
+    unsafe extern "C" fn fake_port_get(
+        plugin: *const clap_plugin,
+        index: u32,
+        _: bool,
+        info: *mut clap_audio_port_info,
+    ) -> bool {
+        if index != 0 {
+            return false;
+        }
+        unsafe {
+            info.write(MaybeUninit::zeroed().assume_init());
+            (*info).channel_count = fake_state(plugin).channels;
+            (*info).flags = CLAP_AUDIO_PORT_IS_MAIN;
+        }
+        true
+    }
+
+    static FAKE_PORTS: clap_plugin_audio_ports = clap_plugin_audio_ports {
+        count: Some(fake_port_count),
+        get: Some(fake_port_get),
+    };
+
+    unsafe extern "C" fn fake_config_count(plugin: *const clap_plugin) -> u32 {
+        unsafe { fake_state(plugin) }.configs.len() as u32
+    }
+
+    unsafe extern "C" fn fake_config_get(
+        plugin: *const clap_plugin,
+        index: u32,
+        config: *mut clap_audio_ports_config,
+    ) -> bool {
+        let Some(&(id, channels, _)) = unsafe { fake_state(plugin) }.configs.get(index as usize)
+        else {
+            return false;
+        };
+        unsafe {
+            config.write(MaybeUninit::zeroed().assume_init());
+            (*config).id = id;
+            (*config).input_port_count = 1;
+            (*config).output_port_count = 1;
+            (*config).has_main_input = true;
+            (*config).has_main_output = true;
+            (*config).main_input_channel_count = channels;
+            (*config).main_output_channel_count = channels;
+        }
+        true
+    }
+
+    unsafe extern "C" fn fake_config_select(plugin: *const clap_plugin, id: clap_id) -> bool {
+        let state = unsafe { fake_state(plugin) };
+        let Some(&(_, channels, ok)) = state.configs.iter().find(|&&(cid, _, _)| cid == id) else {
+            return false;
+        };
+        if ok {
+            state.channels = channels;
+        }
+        ok
+    }
+
+    static FAKE_CONFIGS: clap_plugin_audio_ports_config = clap_plugin_audio_ports_config {
+        count: Some(fake_config_count),
+        get: Some(fake_config_get),
+        select: Some(fake_config_select),
+    };
+
+    unsafe extern "C" fn fake_param_count(_: *const clap_plugin) -> u32 {
+        2
+    }
+
+    unsafe extern "C" fn fake_param_info(
+        plugin: *const clap_plugin,
+        index: u32,
+        info: *mut clap_param_info,
+    ) -> bool {
+        if index > 1 {
+            return false;
+        }
+        let state = unsafe { fake_state(plugin) };
+        unsafe {
+            info.write(MaybeUninit::zeroed().assume_init());
+            (*info).id = index + 1;
+            if index == 0 {
+                (*info).flags = CLAP_PARAM_IS_STEPPED
+                    | CLAP_PARAM_IS_BYPASS
+                    | if state.bypass_hidden {
+                        CLAP_PARAM_IS_HIDDEN
+                    } else {
+                        0
+                    };
+                for (dst, &byte) in (*info).name.iter_mut().zip(b"Bypass") {
+                    *dst = byte as c_char;
+                }
+                (*info).max_value = 1.0;
+            } else {
+                (*info).flags = CLAP_PARAM_IS_STEPPED | CLAP_PARAM_REQUIRES_PROCESS;
+                for (dst, &byte) in (*info).name.iter_mut().zip(b"Latency") {
+                    *dst = byte as c_char;
+                }
+                (*info).max_value = 16.0;
+            }
+        }
+        true
+    }
+
+    unsafe extern "C" fn fake_param_get(
+        plugin: *const clap_plugin,
+        id: clap_id,
+        value: *mut f64,
+    ) -> bool {
+        let state = unsafe { fake_state(plugin) };
+        match id {
+            1 => unsafe { *value = state.bypass },
+            2 => unsafe { *value = f64::from(state.latency) },
+            _ => return false,
+        }
+        true
+    }
+
+    unsafe extern "C" fn fake_param_flush(
+        plugin: *const clap_plugin,
+        input: *const clap_input_events,
+        _: *const clap_output_events,
+    ) {
+        let state = unsafe { fake_state(plugin) };
+        assert!(!state.active, "inactive flush must run before activation");
+        let size = unsafe { ((*input).size.unwrap())(input) };
+        let get = unsafe { (*input).get.unwrap() };
+        for index in 0..size {
+            let header = unsafe { get(input, index) };
+            if header.is_null() || unsafe { (*header).type_ } != CLAP_EVENT_PARAM_VALUE {
+                continue;
+            }
+            let event = unsafe { &*header.cast::<clap_event_param_value>() };
+            state.flushed.push((event.param_id, event.value));
+            match event.param_id {
+                1 => state.bypass = event.value,
+                2 => state.latency = event.value as u32,
+                _ => {}
+            }
+        }
+    }
+
+    static FAKE_PARAMS: clap_plugin_params = clap_plugin_params {
+        count: Some(fake_param_count),
+        get_info: Some(fake_param_info),
+        get_value: Some(fake_param_get),
+        value_to_text: None,
+        text_to_value: None,
+        flush: Some(fake_param_flush),
+    };
+
+    unsafe extern "C" fn fake_latency_get(plugin: *const clap_plugin) -> u32 {
+        unsafe { fake_state(plugin) }.latency
+    }
+
+    static FAKE_LATENCY: clap_plugin_latency = clap_plugin_latency {
+        get: Some(fake_latency_get),
+    };
+
+    unsafe extern "C" fn fake_extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
+        let id = unsafe { CStr::from_ptr(id) };
+        if id == CLAP_EXT_AUDIO_PORTS {
+            std::ptr::from_ref(&FAKE_PORTS).cast()
+        } else if id == CLAP_EXT_AUDIO_PORTS_CONFIG {
+            std::ptr::from_ref(&FAKE_CONFIGS).cast()
+        } else if id == CLAP_EXT_PARAMS {
+            std::ptr::from_ref(&FAKE_PARAMS).cast()
+        } else if id == CLAP_EXT_LATENCY {
+            std::ptr::from_ref(&FAKE_LATENCY).cast()
+        } else {
+            null()
+        }
+    }
+
+    fn fake_native(state: FakeState) -> Native {
+        let mut host_data = Box::new(HostData {
+            main: unsafe { libc::pthread_self() },
+            callback: AtomicBool::new(false),
+            restart: AtomicBool::new(false),
+        });
+        let host = Box::new(clap_host {
+            clap_version: CLAP_VERSION,
+            host_data: std::ptr::from_mut(&mut *host_data).cast(),
+            name: c"Otozane".as_ptr(),
+            vendor: c"Otozane".as_ptr(),
+            url: c"https://github.com/binido/Otozane".as_ptr(),
+            version: c"1".as_ptr(),
+            get_extension: Some(get_extension),
+            request_callback: Some(request_callback),
+            request_restart: Some(request_restart),
+            request_process: Some(request_process),
+        });
+        let mut boxed = Box::new(FakePlugin {
+            plugin: clap_plugin {
+                desc: &DESCRIPTOR,
+                plugin_data: null_mut(),
+                init: Some(fake_init),
+                destroy: Some(fake_destroy),
+                activate: Some(fake_activate),
+                deactivate: Some(fake_deactivate),
+                start_processing: Some(fake_start),
+                stop_processing: Some(fake_stop),
+                reset: None,
+                process: Some(fake_process),
+                get_extension: Some(fake_extension),
+                on_main_thread: None,
+            },
+            state,
+        });
+        let state_ptr = std::ptr::from_mut(&mut boxed.state).cast();
+        boxed.plugin.plugin_data = state_ptr;
+        let ptr = NonNull::new(Box::into_raw(boxed).cast::<clap_plugin>()).unwrap();
+        Native {
+            ptr,
+            host,
+            host_data,
+            _module: None,
+            audio: Weak::new(),
+            active: false,
+            processing: false,
+        }
+    }
+
+    #[test]
+    fn layout_falls_back_when_preferred_config_selection_fails() {
+        static CONFIGS: [(clap_id, u32, bool); 2] = [(10, 2, false), (11, 1, true)];
+        let native = fake_native(FakeState {
+            channels: 4,
+            configs: &CONFIGS,
+            bypass: 0.0,
+            bypass_hidden: false,
+            latency: 0,
+            flushed: Vec::new(),
+            active: false,
+        });
+        assert_eq!(native.layout(2).unwrap(), 1);
+    }
+
+    #[test]
+    fn layout_tries_remaining_preferred_configs_before_keeping_current_fallback() {
+        static CONFIGS: [(clap_id, u32, bool); 2] = [(10, 2, false), (11, 2, true)];
+        let native = fake_native(FakeState {
+            channels: 1,
+            configs: &CONFIGS,
+            bypass: 0.0,
+            bypass_hidden: false,
+            latency: 0,
+            flushed: Vec::new(),
+            active: false,
+        });
+        assert_eq!(native.layout(2).unwrap(), 2);
+    }
+
+    #[test]
+    fn parameters_clear_restored_native_bypass_and_flush_requires_process_before_activate() {
+        let mut native = fake_native(FakeState {
+            channels: 2,
+            configs: &[],
+            bypass: 1.0,
+            bypass_hidden: false,
+            latency: 0,
+            flushed: Vec::new(),
+            active: false,
+        });
+        let saved = BTreeMap::from([("1".into(), 1.0), ("2".into(), 1.0)]);
+        let params = native.parameters(&saved).unwrap();
+        assert_eq!(params.descriptions.len(), 1);
+        assert_eq!(params.descriptions[0].key, "2");
+        assert_eq!(params.initial, vec![1.0]);
+        assert_eq!(native.activate(48_000.0, 1024).unwrap(), 16);
+
+        let state = unsafe { fake_state(native.ptr.as_ptr()) };
+        assert_eq!(state.bypass, 0.0);
+        assert_eq!(state.latency, 16);
+        assert_eq!(state.flushed, vec![(1, 0.0), (2, 16.0)]);
+    }
+
+    #[test]
+    fn hidden_writable_native_bypass_is_also_cleared() {
+        let native = fake_native(FakeState {
+            channels: 2,
+            configs: &[],
+            bypass: 1.0,
+            bypass_hidden: true,
+            latency: 0,
+            flushed: Vec::new(),
+            active: false,
+        });
+        let params = native.parameters(&BTreeMap::new()).unwrap();
+        assert_eq!(params.descriptions.len(), 1);
+        let state = unsafe { fake_state(native.ptr.as_ptr()) };
+        assert_eq!(state.bypass, 0.0);
+        assert_eq!(state.flushed, vec![(1, 0.0)]);
+    }
 }

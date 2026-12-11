@@ -116,26 +116,32 @@ pub fn scan_dirs(
             .collect(),
         ..Default::default()
     };
-    let mut seen_bundles = std::collections::HashSet::new();
-    let bundles: Vec<_> = dirs
+    let mut bundles: Vec<_> = dirs
         .iter()
-        .flat_map(|dir| vst3::find_bundles(dir))
-        .chain(
-            dirs.iter()
-                .chain(&clap_dirs)
-                .flat_map(|dir| clap::find_bundles(dir)),
-        )
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .filter(|p| seen_bundles.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())))
+        .flat_map(|dir| {
+            vst3::find_bundles(dir)
+                .into_iter()
+                .map(|path| (path, PluginFormat::Vst3))
+        })
+        .chain(dirs.iter().chain(&clap_dirs).flat_map(|dir| {
+            clap::find_bundles(dir)
+                .into_iter()
+                .map(|path| (path, PluginFormat::Clap))
+        }))
         .collect();
-    for bundle in bundles {
+    bundles.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    let mut seen_bundles = std::collections::HashSet::new();
+    for (bundle, format) in bundles {
         if cancelled() {
             return None;
         }
+        let resolved = std::fs::canonicalize(&bundle).unwrap_or_else(|_| bundle.clone());
+        if !seen_bundles.insert((format, resolved)) {
+            continue;
+        }
         let name = bundle.display().to_string();
         let mut command = Command::new(scanner);
-        if bundle.extension().is_some_and(|ext| ext == "clap") {
+        if format == PluginFormat::Clap {
             command.args(["--scan-format", "clap"]);
         } else {
             command.arg("--scan");
@@ -277,6 +283,37 @@ pub fn search_dirs(extra: &[String]) -> Vec<std::path::PathBuf> {
 mod tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn native_bundle_aliases_are_deduplicated_within_each_format() {
+        use otozane_core::config::PluginFormat;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("B.clap");
+        std::fs::write(&bundle, []).unwrap();
+        symlink(&bundle, dir.path().join("A.vst3")).unwrap();
+        symlink(&bundle, dir.path().join("C.clap")).unwrap();
+        let scanner = dir.path().join("scan.sh");
+        std::fs::write(
+            &scanner,
+            r#"#!/bin/sh
+if [ "$1" = "--scan-format" ]; then format=clap; else format=vst3; fi
+printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":"otozane-test-alias"},"category":"Fx"}]\n' "$format"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&scanner, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let list = super::scan_dirs(&[dir.path().to_path_buf()], &scanner, || false).unwrap();
+        let formats: Vec<_> = list
+            .plugins
+            .iter()
+            .filter(|entry| entry.plugin.uid == "otozane-test-alias")
+            .map(|entry| entry.plugin.format)
+            .collect();
+        assert_eq!(formats, [PluginFormat::Vst3, PluginFormat::Clap]);
+    }
 
     #[test]
     fn scanner_finishes_while_descendant_keeps_stdout_open() {
