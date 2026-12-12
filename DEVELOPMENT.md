@@ -134,21 +134,27 @@ fail-closed update gating, and release checks. These require a clean Apple
 Silicon macOS 26+ host before a release can be called ready:
 
 - **First launch and permissions:** Download the release DMG, drag `Otozane.app`
-  into `/Applications`, bypass Gatekeeper via right-click → **Open** (or
-  **System Settings → Privacy & Security**), grant microphone permission when
-  prompted, install the HAL driver from **Overview** or **Settings → Virtual
-  microphone**, and confirm **Otozane Microphone** records live audio.
+  into `/Applications`, attempt to open it once and approve it via
+  **System Settings → Privacy & Security → Open Anyway**, click **Start service**
+  on **Overview**, grant microphone permission when prompted, install the HAL
+  driver from **Overview** or **Settings → Virtual microphone**, and confirm
+  **Otozane Microphone** records live audio.
 - **Manual update check:** Install an older release in `/Applications`, confirm
   **Settings → Updates** shows the newer version, release notes, and **Open
   release page** (with no in-app install button).
 - **Manual upgrade and 0.6.1 profile rehearsal:** Stop the audio service, quit
   Otozane, replace `/Applications/Otozane.app` from the new DMG, reopen
   Otozane, and start the audio service. Verify the new version, running
-  `otozaned`, and **Otozane Microphone** recording. Using a disposable config
-  directory (`XDG_CONFIG_HOME=/tmp/otozane-upgrade-check` and
-  `OTOZANE_SOCKET=/tmp/otozane-upgrade-check.sock`) seeded with a 0.6.1
-  `config.toml` and `profiles/*.toml`, verify existing profiles load and save
-  cleanly without touching live user settings.
+  `otozaned`, and **Otozane Microphone** recording. For an isolated 0.6.1
+  profile rehearsal, seed `/tmp/otozane-upgrade-check/otozane/config.toml` and
+  `/tmp/otozane-upgrade-check/otozane/profiles/*.toml` (`config_dir()` appends
+  `otozane` to `XDG_CONFIG_HOME`), then launch both binaries directly with
+  `XDG_CONFIG_HOME=/tmp/otozane-upgrade-check OTOZANE_SOCKET=/tmp/otozane-upgrade-check.sock /Applications/Otozane.app/Contents/MacOS/otozaned`
+  and `XDG_CONFIG_HOME=/tmp/otozane-upgrade-check OTOZANE_SOCKET=/tmp/otozane-upgrade-check.sock /Applications/Otozane.app/Contents/MacOS/otozane`.
+  Do not click **Start service** during this rehearsal if a launchd agent is
+  installed, because `launchd` starts `otozaned` without those environment
+  overrides and would touch live user config and socket. Verify existing
+  profiles load and save cleanly without touching live user settings.
 - **Driver reinstall and failure visibility:** With a driver from an older
   release installed, upgrade manually to a release with a changed driver, check
   that **Settings → Virtual microphone** shows
