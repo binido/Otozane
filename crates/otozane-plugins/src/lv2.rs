@@ -971,6 +971,7 @@ mod tests {
             enumeration: false,
             hidden: false,
             bypass: false,
+            sample_rate: false,
             scale_points: vec![],
         });
         let mid = log.denormalize(0.5);
@@ -992,6 +993,7 @@ mod tests {
             enumeration: true,
             hidden: false,
             bypass: false,
+            sample_rate: false,
             scale_points: vec![
                 ("Low".into(), 0.0),
                 ("Mid".into(), 1.0),
