@@ -31,7 +31,7 @@ use std::sync::{Arc, Weak};
 
 const MAX_PARAMS: u32 = 1024;
 
-pub(crate) fn default_dirs() -> Vec<PathBuf> {
+pub fn default_dirs() -> Vec<PathBuf> {
     let relative = if cfg!(target_os = "macos") {
         "Library/Audio/Plug-Ins/CLAP"
     } else {
