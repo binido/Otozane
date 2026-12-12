@@ -116,8 +116,11 @@ fn main() {
             "--scan-format" if std::env::args().nth(2).as_deref() == Some("au") => {
                 scan_target_helper(3, otozane_plugins::au::scan)
             }
+            "--scan-format" if std::env::args().nth(2).as_deref() == Some("lv2") => {
+                scan_helper(3, otozane_plugins::lv2::scan)
+            }
             _ => println!(
-                "Usage: otozaned [--version | --scan BUNDLE | --scan-format clap|au TARGET]\n\nRuns the Otozane audio service."
+                "Usage: otozaned [--version | --scan BUNDLE | --scan-format clap|au|lv2 TARGET]\n\nRuns the Otozane audio service."
             ),
         }
         return;
