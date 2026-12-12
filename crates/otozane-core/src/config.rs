@@ -31,6 +31,7 @@ pub enum PluginFormat {
     Jsfx,
     Clap,
     Au,
+    Lv2,
 }
 
 impl PluginFormat {
@@ -40,6 +41,7 @@ impl PluginFormat {
             PluginFormat::Jsfx => "JSFX",
             PluginFormat::Clap => "CLAP",
             PluginFormat::Au => "AU",
+            PluginFormat::Lv2 => "LV2",
         }
     }
 }
@@ -335,6 +337,47 @@ vendor = "Apple"
 
         let roundtrip = toml::to_string(&profile).unwrap();
         assert!(roundtrip.contains("format = \"au\""), "{roundtrip}");
+        assert_eq!(toml::from_str::<Profile>(&roundtrip).unwrap(), profile);
+
+        let json = serde_json::to_string(&profile).unwrap();
+        assert_eq!(serde_json::from_str::<Profile>(&json).unwrap(), profile);
+    }
+
+    #[test]
+    fn lv2_profile_entry_roundtrips_cross_platform() {
+        let toml_entry = r#"
+[[chain]]
+id = 12
+kind = "plugin"
+enabled = true
+state = "cafebabe"
+
+[chain.plugin]
+format = "lv2"
+path = "/usr/lib/lv2/gain.lv2"
+uid = "http://example.org/plugins/gain"
+name = "Test Gain"
+vendor = "Example"
+
+[chain.params]
+"gain" = 0.5
+"#;
+        let profile: Profile = toml::from_str(toml_entry).unwrap();
+        assert_eq!(profile.chain.len(), 1);
+        let slot = &profile.chain[0];
+        assert_eq!(slot.kind, EffectKind::Plugin);
+        let plugin = slot.plugin.as_ref().unwrap();
+        assert_eq!(plugin.format, PluginFormat::Lv2);
+        assert_eq!(plugin.format.name(), "LV2");
+        assert_eq!(plugin.path, "/usr/lib/lv2/gain.lv2");
+        assert_eq!(plugin.uid, "http://example.org/plugins/gain");
+        assert_eq!(plugin.name, "Test Gain");
+        assert_eq!(plugin.vendor, "Example");
+        assert_eq!(slot.params.get("gain"), Some(&0.5));
+        assert_eq!(slot.state.as_deref(), Some("cafebabe"));
+
+        let roundtrip = toml::to_string(&profile).unwrap();
+        assert!(roundtrip.contains("format = \"lv2\""), "{roundtrip}");
         assert_eq!(toml::from_str::<Profile>(&roundtrip).unwrap(), profile);
 
         let json = serde_json::to_string(&profile).unwrap();

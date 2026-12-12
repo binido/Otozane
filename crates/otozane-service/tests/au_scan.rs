@@ -7,7 +7,7 @@ fn scanner_helper_validates_au_component_and_reports_invalid_target() {
         "61756678:64656c79:6170706c".to_owned(), // Apple AUDelay
         "61756678:30303030:30303030".to_owned(), // Invalid / missing AU
     ];
-    let list = otozane_plugins::scan_dirs(&[], &[], &targets, scanner, || false).unwrap();
+    let list = otozane_plugins::scan_dirs(&[], &[], &[], &targets, scanner, || false).unwrap();
 
     assert!(
         list.plugins
