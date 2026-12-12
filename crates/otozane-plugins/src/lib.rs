@@ -96,20 +96,20 @@ pub fn scan_bundle(path: &std::path::Path) -> Result<Vec<PluginInfo>, String> {
         .collect())
 }
 
-/// Scans every native candidate in `dirs`, each in its own scanner
-/// process, so a plugin that crashes or hangs while loading only fails its
-/// own entry. JSFX scripts are only parsed, so they are read in this process.
+/// Scans the supplied roots, plus CLAP-only roots for CLAP candidates.
+/// A separate helper runs for each native candidate. JSFX metadata is read
+/// in this process without loading the script.
 pub fn scan_dirs(
     dirs: &[std::path::PathBuf],
+    clap_dirs: &[std::path::PathBuf],
     scanner: &std::path::Path,
     cancelled: impl Fn() -> bool,
 ) -> Option<PluginList> {
     use std::process::{Command, Stdio};
-    let clap_dirs = clap::default_dirs();
     let mut list = PluginList {
         dirs: dirs
             .iter()
-            .chain(&clap_dirs)
+            .chain(clap_dirs)
             .map(|dir| dir.display().to_string())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -123,7 +123,7 @@ pub fn scan_dirs(
                 .into_iter()
                 .map(|path| (path, PluginFormat::Vst3))
         })
-        .chain(dirs.iter().chain(&clap_dirs).flat_map(|dir| {
+        .chain(dirs.iter().chain(clap_dirs).flat_map(|dir| {
             clap::find_bundles(dir)
                 .into_iter()
                 .map(|path| (path, PluginFormat::Clap))
@@ -305,7 +305,7 @@ printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":
         .unwrap();
         std::fs::set_permissions(&scanner, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-        let list = super::scan_dirs(&[dir.path().to_path_buf()], &scanner, || false).unwrap();
+        let list = super::scan_dirs(&[dir.path().to_path_buf()], &[], &scanner, || false).unwrap();
         let formats: Vec<_> = list
             .plugins
             .iter()
