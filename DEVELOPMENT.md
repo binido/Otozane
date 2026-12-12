@@ -47,7 +47,7 @@ stopped. A single `pw-record` should continue to record silence until processing
 resumes. On macOS use one `ffmpeg -f avfoundation -i ":Otozane Microphone"`
 recording through an IPC shutdown and a new service launch.
 
-## macOS app updates
+## macOS packaging, driver recovery, and updates
 
 In Otozane 1.0, in-app installation is disabled on all channels
 ([`docs/update-trust-matrix.md`](docs/update-trust-matrix.md)).
@@ -59,36 +59,108 @@ failing closed on `stage()` and `Staged::restart()`:
   Updates** otherwise.
 - `asset_name(version)` returns `otozane-vX.Y.Z-macos-arm64.dmg` and reports an
   unsupported-architecture message on Intel Macs.
-- `driver_state()` compares the virtual microphone driver in the bundle with
-  the installed one. `needs_reinstall` tells **Settings → Virtual microphone**
-  to offer a reinstall after a manual upgrade.
+- `driver_state()` compares the `Contents/MacOS/Otozane` executable bytes of the
+  virtual microphone driver in the bundle with `/Library/Audio/Plug-Ins/HAL/Otozane.driver`.
+  `needs_reinstall` tells **Settings → Virtual microphone** to offer a reinstall
+  after a manual upgrade.
 - `stage()` and `Staged::restart()` fail closed with an error directing the
   user to download the latest DMG from the GitHub release page and replace
   `Otozane.app` manually.
 
-The app is signed ad-hoc and not notarized. Release `SHA256SUMS` verifies
-download transfer integrity only, not cryptographic authenticity.
+### Ad-hoc signing and driver writer identity scope
+
+- **Bundle signing:** `scripts/build-driver.sh` builds `Otozane.driver` from
+  `packaging/macos/driver` (with pinned libASPL `v3.1.2`) and signs it ad-hoc
+  (`codesign --force --sign -`). `scripts/package-macos.sh` copies
+  `Otozane.driver` into `Otozane.app/Contents/Resources/`, checks it with
+  `codesign --verify --deep --strict`, then ad-hoc signs nested code in order:
+  `Contents/Resources/hush/libweya_nc.dylib`, `Contents/MacOS/otozaned` (with
+  `--identifier io.github.binido.otozane.service`), and `Otozane.app`, followed
+  by `codesign --verify --strict` on the app bundle.
+- **Trust boundary:** Ad-hoc `codesign --verify` checks internal bundle seal
+  consistency only, not developer identity. Apple Developer ID signing and
+  notarization are deferred past 1.0, and release `SHA256SUMS` verifies download
+  transfer integrity only, not cryptographic authenticity.
+- **HAL driver writer identity check:** `packaging/macos/driver/Driver.cpp`
+  publishes device UID `OtozaneMicrophone_UID` with `EnableMixing = false` and
+  accepts writes in `Loopback::OnWriteClientOutput` only when
+  `client->GetBundleID() == "io.github.binido.otozane.service"` (and
+  `channelCount == 2`). `crates/otozane-service/build.rs` embeds
+  `packaging/macos/otozaned-Info.plist` into `otozaned`'s `__TEXT,__info_plist`
+  section so both bundle ID and `NSMicrophoneUsageDescription` are present even
+  when `launchd` starts `otozaned` directly. This check is a Core Audio client
+  bundle-ID string check designed to prevent accidental audio leakage from other
+  apps (paired with refusing default-output status), not cryptographic client
+  authentication; it does not verify a Developer ID Team ID or code-signing
+  requirement.
+
+### HAL driver staging and reinstall recovery
+
+`crates/otozane-ui/src/driver.rs` protects `/Library/Audio/Plug-Ins/HAL/Otozane.driver`
+during install and reinstall:
+
+1. **Pre-flight validation (before elevation):** `validate_driver_bundle()`
+   verifies that the bundled driver is a directory with regular
+   `Contents/Info.plist` (`CFBundleIdentifier == io.github.binido.otozane.driver`,
+   `CFBundleExecutable == Otozane`, `CFBundlePackageType == BNDL`, non-empty
+   `CFBundleVersion`), an executable `arm64` slice at `Contents/MacOS/Otozane`
+   (`lipo -archs`), and a passing `codesign --verify --deep --strict`. Failures
+   abort before prompting for administrator credentials and leave any installed
+   driver untouched.
+2. **Staging outside `HAL/`:** The privileged shell script (run via
+   `/usr/bin/osascript` with administrator privileges) stages into a temporary
+   directory under `/Library/Audio/Plug-Ins/.otozane-driver-stage.XXXXXX` using
+   `/usr/bin/ditto --norsrc`, enforces `/usr/sbin/chown -Rh root:wheel` and
+   `/bin/chmod -R u-s,g-s,go-w`, and re-verifies `Info.plist`, executable
+   permissions, and `codesign --verify --deep --strict` before touching `HAL/`.
+3. **Swap and rollback:** On reinstall, the existing driver is moved to
+   `$stage/backup.driver`, the staged copy is moved into
+   `/Library/Audio/Plug-Ins/HAL/Otozane.driver`, and `/usr/bin/killall coreaudiod`
+   restarts Core Audio. If the swap or `coreaudiod` restart fails, the script
+   restores `$stage/backup.driver`; if restoration itself fails, it preserves the
+   staging directory and reports the `$backup` path in stderr. On fresh install,
+   a failed swap or restart removes the partial install.
+4. **UI reporting:** While running, `crates/otozane-ui/src/app.rs` disables the
+   **Install** / **Reinstall** / **Remove** buttons and shows
+   `Updating Otozane Microphone...`. Non-cancel failures appear both as a toast
+   (`Virtual microphone: <error>`) and inline in the **Settings → Virtual
+   microphone** card until the next attempt or success; cancelling the password
+   dialog (`-128`) reports `Cancelled` as a toast only.
 
 ### Clean Mac checklist
 
-Automatic tests cover bundle/driver detection, fail-closed update gating, and
-release checks. These need a real machine before a release can be called ready:
+Automatic tests cover bundle/driver detection, driver staging/rollback logic,
+fail-closed update gating, and release checks. These require a clean Apple
+Silicon macOS 26+ host before a release can be called ready:
 
-- Install an older release in `/Applications`, confirm **Settings → Updates**
-  shows the newer version, release notes, and **Open release page** (with no
-  in-app install button).
-- Upgrade manually by replacing `Otozane.app` from the downloaded DMG, launch
-  the replacement, and confirm the new version, running `otozaned`, and
-  **Otozane Microphone** recording.
-- Install the driver from the old release, upgrade manually to a release with a
-  changed driver, and check that **Settings → Virtual microphone** offers a
-  reinstall and that the microphone works afterward.
-- Open Otozane from `Downloads` (App Translocation) and from a read-only
-  folder: confirm **Settings → Updates** shows the contextual reason and the
-  release-page link.
-- With login start on, check that the launchd agent starts the service from
-  the replaced bundle. With it off, the new app still opens and **Start
-  service** works.
+- **First launch and permissions:** Download the release DMG, drag `Otozane.app`
+  into `/Applications`, bypass Gatekeeper via right-click → **Open** (or
+  **System Settings → Privacy & Security**), grant microphone permission when
+  prompted, install the HAL driver from **Overview** or **Settings → Virtual
+  microphone**, and confirm **Otozane Microphone** records live audio.
+- **Manual update check:** Install an older release in `/Applications`, confirm
+  **Settings → Updates** shows the newer version, release notes, and **Open
+  release page** (with no in-app install button).
+- **Manual upgrade and 0.6.1 profile rehearsal:** Stop the audio service, quit
+  Otozane, replace `/Applications/Otozane.app` from the new DMG, reopen
+  Otozane, and start the audio service. Verify the new version, running
+  `otozaned`, and **Otozane Microphone** recording. Using a disposable config
+  directory (`XDG_CONFIG_HOME=/tmp/otozane-upgrade-check` and
+  `OTOZANE_SOCKET=/tmp/otozane-upgrade-check.sock`) seeded with a 0.6.1
+  `config.toml` and `profiles/*.toml`, verify existing profiles load and save
+  cleanly without touching live user settings.
+- **Driver reinstall and failure visibility:** With a driver from an older
+  release installed, upgrade manually to a release with a changed driver, check
+  that **Settings → Virtual microphone** shows
+  `Installed from another release. Reinstall it to match Otozane`, verify
+  cancelling the password prompt leaves the previous driver working, then
+  complete **Reinstall** and verify **Otozane Microphone** works afterward.
+- **App Translocation and read-only folder:** Open Otozane from `Downloads`
+  (App Translocation) and from a read-only folder; confirm **Settings →
+  Updates** shows the contextual reason and **Open release page**.
+- **Login start:** With **Start with session** on, check that the launchd agent
+  starts the service from the replaced bundle. With it off, the new app still
+  opens and **Start service** works.
 
 ## Scripts
 
