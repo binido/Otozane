@@ -21,7 +21,7 @@ use macos::Library;
 #[cfg(target_os = "macos")]
 pub use macos::binary_path;
 #[cfg(target_os = "macos")]
-pub(crate) use macos::clap_binary_path;
+pub(crate) use macos::{au_binary_path, clap_binary_path};
 
 use crate::{Instance, PluginControl};
 use otozane_core::config::{PluginFormat, PluginRef};
