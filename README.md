@@ -216,11 +216,12 @@ so Gatekeeper prompts on first launch and updates are manual through the
    **Otozane** into **Applications**. Run Otozane from **Applications** rather
    than the mounted DMG or `Downloads` (macOS runs quarantined apps outside
    **Applications** from a read-only temporary copy via App Translocation).
-2. On first launch, macOS Gatekeeper blocks a normal double-click because the
-   app is ad-hoc signed and not notarized. Right-click **Otozane.app** in
-   **Applications** and choose **Open**, or allow it in
-   **System Settings → Privacy & Security**.
-3. Allow microphone access when macOS asks. If you denied the prompt earlier,
+2. On first launch, macOS Gatekeeper blocks the app because it is ad-hoc signed
+   and not notarized. Open **Otozane.app** from **Applications** once, dismiss
+   the Gatekeeper dialog, then open **System Settings → Privacy & Security**,
+   click **Open Anyway**, and confirm.
+3. Click **Start service** on the **Overview** page to start `otozaned`, then
+   allow microphone access when macOS asks. If you denied the prompt earlier,
    enable Otozane in **System Settings → Privacy & Security → Microphone** and
    restart the audio service.
 4. Click **Install** next to "Otozane Microphone is not installed" on the
@@ -242,9 +243,14 @@ Before asking for administrator privileges, Otozane validates the bundled
 driver's metadata, Apple Silicon executable, and code signature. During install
 or reinstall, the replacement is staged outside `/Library/Audio/Plug-Ins/HAL/`,
 assigned `root:wheel` ownership, and verified before swapping into place. If
-validation, staging, swapping, or the `coreaudiod` restart fails, Otozane
-leaves the existing driver in place or restores the backup automatically and
-reports the failure both as a notification and inline in
+validation or staging fails, Otozane leaves the existing driver in place. If
+swapping or the `coreaudiod` restart fails, Otozane attempts to restore the
+previous driver automatically; if restoring the backup also fails,
+`Otozane.driver` may be absent from `/Library/Audio/Plug-Ins/HAL/`, and Otozane
+keeps the backup on disk and reports its path so you can either retry
+**Install** in **Settings → Virtual microphone** or move the reported backup
+back to `/Library/Audio/Plug-Ins/HAL/Otozane.driver` and run
+`sudo killall coreaudiod`. Failures appear both as a notification and inline in
 **Settings → Virtual microphone** (cancelling the password dialog reports
 `Cancelled` without keeping an error banner).
 
@@ -262,8 +268,8 @@ reports a new version, use **Open release page** and upgrade manually:
    previous `Otozane.app`. Existing settings and profiles in
    `~/Library/Application Support/Otozane/` are preserved.
 4. Reopen Otozane. Because the replacement bundle is ad-hoc signed, repeat the
-   Gatekeeper **Open** / **Privacy & Security** step if macOS prompts, and
-   re-allow microphone access if prompted.
+   **System Settings → Privacy & Security → Open Anyway** approval if Gatekeeper
+   prompts, and re-allow microphone access if prompted.
 5. Start the audio service (**Start service** on **Overview** if it does not
    start automatically) so the updated `otozaned` runs.
 6. Check **Settings → Virtual microphone** and click **Reinstall** if it
