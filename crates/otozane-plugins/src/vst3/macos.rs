@@ -89,6 +89,10 @@ pub(crate) fn clap_binary_path(bundle: &Path) -> Result<PathBuf, String> {
     resolve(bundle, "CLAP").map(|(_, exe)| exe)
 }
 
+pub(crate) fn au_binary_path(bundle: &Path) -> Result<PathBuf, String> {
+    resolve(bundle, "AU").map(|(_, exe)| exe)
+}
+
 fn resolve(bundle: &Path, format: &str) -> Result<(Bundle, PathBuf), String> {
     if !bundle.is_dir() {
         return Err(if bundle.exists() {
