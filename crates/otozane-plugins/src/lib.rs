@@ -75,7 +75,9 @@ pub fn instantiate_with_params(
         PluginFormat::Au => {
             au::instantiate(plugin, state, params, sample_rate, channels, max_block)
         }
-        PluginFormat::Lv2 => Err("LV2 hosting not yet implemented".into()),
+        PluginFormat::Lv2 => {
+            lv2::instantiate(plugin, state, params, sample_rate, channels, max_block)
+        }
     }
 }
 
@@ -108,6 +110,7 @@ pub fn scan_bundle(path: &std::path::Path) -> Result<Vec<PluginInfo>, String> {
 pub fn scan_dirs(
     dirs: &[std::path::PathBuf],
     clap_dirs: &[std::path::PathBuf],
+    lv2_dirs: &[std::path::PathBuf],
     au_components: &[String],
     scanner: &std::path::Path,
     cancelled: impl Fn() -> bool,
@@ -117,6 +120,7 @@ pub fn scan_dirs(
         dirs: dirs
             .iter()
             .chain(clap_dirs)
+            .chain(lv2_dirs)
             .map(|dir| dir.display().to_string())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -135,6 +139,11 @@ pub fn scan_dirs(
                 .into_iter()
                 .map(|path| (path, PluginFormat::Clap))
         }))
+        .chain(dirs.iter().chain(lv2_dirs).flat_map(|dir| {
+            lv2::find_bundles(dir)
+                .into_iter()
+                .map(|path| (path, PluginFormat::Lv2))
+        }))
         .collect();
     bundles.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     let mut seen_bundles = std::collections::HashSet::new();
@@ -148,10 +157,16 @@ pub fn scan_dirs(
         }
         let name = bundle.display().to_string();
         let mut command = Command::new(scanner);
-        if format == PluginFormat::Clap {
-            command.args(["--scan-format", "clap"]);
-        } else {
-            command.arg("--scan");
+        match format {
+            PluginFormat::Clap => {
+                command.args(["--scan-format", "clap"]);
+            }
+            PluginFormat::Lv2 => {
+                command.args(["--scan-format", "lv2"]);
+            }
+            _ => {
+                command.arg("--scan");
+            }
         }
         command.arg(&bundle);
         if !run_scanner(command, name, &mut list, &cancelled) {
@@ -340,7 +355,8 @@ printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":
         std::fs::set_permissions(&scanner, std::fs::Permissions::from_mode(0o700)).unwrap();
 
         let list =
-            super::scan_dirs(&[dir.path().to_path_buf()], &[], &[], &scanner, || false).unwrap();
+            super::scan_dirs(&[dir.path().to_path_buf()], &[], &[], &[], &scanner, || false)
+                .unwrap();
         let formats: Vec<_> = list
             .plugins
             .iter()
