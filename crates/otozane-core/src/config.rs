@@ -30,6 +30,7 @@ pub enum PluginFormat {
     Vst3,
     Jsfx,
     Clap,
+    Au,
 }
 
 impl PluginFormat {
@@ -38,6 +39,7 @@ impl PluginFormat {
             PluginFormat::Vst3 => "VST3",
             PluginFormat::Jsfx => "JSFX",
             PluginFormat::Clap => "CLAP",
+            PluginFormat::Au => "AU",
         }
     }
 }
@@ -296,5 +298,46 @@ mod tests {
         assert!(s.contains("kind = \"hush\""), "{s}");
         assert_eq!(toml::from_str::<Profile>(&s).unwrap(), p);
         assert_eq!(p.chain[0].values(), vec![100.0, 40.0]);
+    }
+
+    #[test]
+    fn au_profile_entry_roundtrips_cross_platform() {
+        let toml_entry = r#"
+[[chain]]
+id = 11
+kind = "plugin"
+enabled = true
+state = "deadbeef"
+
+[chain.plugin]
+format = "au"
+path = ""
+uid = "61756678:64656c79:6170706c"
+name = "AUDelay"
+vendor = "Apple"
+
+[chain.params]
+"0:0:0" = 0.5
+"#;
+        let profile: Profile = toml::from_str(toml_entry).unwrap();
+        assert_eq!(profile.chain.len(), 1);
+        let slot = &profile.chain[0];
+        assert_eq!(slot.kind, EffectKind::Plugin);
+        let plugin = slot.plugin.as_ref().unwrap();
+        assert_eq!(plugin.format, PluginFormat::Au);
+        assert_eq!(plugin.format.name(), "AU");
+        assert_eq!(plugin.path, "");
+        assert_eq!(plugin.uid, "61756678:64656c79:6170706c");
+        assert_eq!(plugin.name, "AUDelay");
+        assert_eq!(plugin.vendor, "Apple");
+        assert_eq!(slot.params.get("0:0:0"), Some(&0.5));
+        assert_eq!(slot.state.as_deref(), Some("deadbeef"));
+
+        let roundtrip = toml::to_string(&profile).unwrap();
+        assert!(roundtrip.contains("format = \"au\""), "{roundtrip}");
+        assert_eq!(toml::from_str::<Profile>(&roundtrip).unwrap(), profile);
+
+        let json = serde_json::to_string(&profile).unwrap();
+        assert_eq!(serde_json::from_str::<Profile>(&json).unwrap(), profile);
     }
 }
