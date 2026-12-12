@@ -77,8 +77,14 @@ def handle_api(args, state):
 
     if method == "GET" and endpoint.endswith("/releases?per_page=100"):
         record(state, "list_releases")
+        releases = state["releases"]
+        created_any = any(c["kind"] == "create_release" for c in state["calls"])
+        hide_left = int(state.get("hide_created_draft_list_calls", 0))
+        if created_any and hide_left > 0:
+            state["hide_created_draft_list_calls"] = hide_left - 1
+            releases = [r for r in releases if not r.get("draft", False)]
         save_state(state)
-        payload = [state["releases"]] if slurp else state["releases"]
+        payload = [releases] if slurp else releases
         sys.stdout.write(json.dumps(payload))
         return 0
 
@@ -338,6 +344,7 @@ class PublishReleaseHarness:
         env = dict(os.environ)
         env["FAKE_GH_STATE"] = str(self.state_path)
         env["FAKE_GH_BLOBS"] = str(self.blobs)
+        env["OTOZANE_DRAFT_RELOAD_DELAY_SECONDS"] = "0"
         return subprocess.run(cmd, capture_output=True, text=True, env=env, timeout=10)
 
 
@@ -679,3 +686,38 @@ class PublishReleaseTests(unittest.TestCase):
             uploads = [c["name"] for c in final["calls"] if c["kind"] == "upload_asset"]
             self.assertEqual(len(uploads), 1)
             self.assertEqual([c for c in final["calls"] if c["kind"] == "patch_release"], [])
+
+    def test_created_draft_reload_retries_on_list_lag(self):
+        # Case 1: Newly created draft is missing from the first two list responses, then appears.
+        with tempfile.TemporaryDirectory() as work:
+            env = PublishReleaseHarness(Path(work))
+            env.write_platform_assets()
+            self.assertEqual(env.run_prepare().returncode, 0)
+
+            state = env.read_state()
+            state["hide_created_draft_list_calls"] = 2
+            env.write_state(state)
+
+            pub = env.run_publish()
+            self.assertEqual(pub.returncode, 0, pub.stdout + pub.stderr)
+
+            final = env.read_state()
+            self.assertEqual(len(final["releases"]), 1)
+            self.assertFalse(final["releases"][0]["draft"])
+            list_calls = [c for c in final["calls"] if c["kind"] == "list_releases"]
+            # Initial check (1) + two lagged reloads (2) + successful reload (1) + pre-verify refresh (1).
+            self.assertEqual(len(list_calls), 5)
+
+        # Case 2: Newly created draft never appears within the retry budget.
+        with tempfile.TemporaryDirectory() as work:
+            env = PublishReleaseHarness(Path(work))
+            env.write_platform_assets()
+            self.assertEqual(env.run_prepare().returncode, 0)
+
+            state = env.read_state()
+            state["hide_created_draft_list_calls"] = 10
+            env.write_state(state)
+
+            pub = env.run_publish()
+            self.assertNotEqual(pub.returncode, 0)
+            self.assertIn("could not reload it as a draft", pub.stderr)
