@@ -43,7 +43,9 @@ impl Term {
 
     pub fn as_f32(&self) -> Option<f32> {
         match self {
-            Term::Literal { value, .. } => value.trim().parse::<f32>().ok().filter(|v| v.is_finite()),
+            Term::Literal { value, .. } => {
+                value.trim().parse::<f32>().ok().filter(|v| v.is_finite())
+            }
             _ => None,
         }
     }
@@ -73,7 +75,10 @@ impl Graph {
     pub fn parse_file(&mut self, path: &Path) -> Result<(), String> {
         let meta = std::fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
         if meta.len() > MAX_TTL_BYTES {
-            return Err(format!("{}: Turtle file exceeds 8 MiB limit", path.display()));
+            return Err(format!(
+                "{}: Turtle file exceeds 8 MiB limit",
+                path.display()
+            ));
         }
         let source =
             std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -224,7 +229,10 @@ fn has_scheme(iri: &str) -> bool {
         return false;
     }
     let scheme = &iri[..colon];
-    scheme.bytes().next().is_some_and(|b| b.is_ascii_alphabetic())
+    scheme
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic())
         && scheme
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
@@ -434,10 +442,9 @@ impl<'a> Parser<'a> {
             return self.read_iri_ref();
         }
         if self.peek() == Some(b'a')
-            && self
-                .src
-                .get(self.pos + 1)
-                .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'<' | b'[' | b'(' | b'"' | b'\''))
+            && self.src.get(self.pos + 1).is_none_or(|b| {
+                b.is_ascii_whitespace() || matches!(b, b'<' | b'[' | b'(' | b'"' | b'\'')
+            })
         {
             self.bump();
             return Ok(RDF_TYPE.to_owned());
@@ -484,9 +491,9 @@ impl<'a> Parser<'a> {
         if slice != kw {
             return false;
         }
-        self.src
-            .get(self.pos + kw.len())
-            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'.' | b';' | b',' | b']' | b')'))
+        self.src.get(self.pos + kw.len()).is_none_or(|b| {
+            b.is_ascii_whitespace() || matches!(b, b'.' | b';' | b',' | b']' | b')')
+        })
     }
 
     fn parse_blank_property_list(&mut self) -> Result<Term, String> {
@@ -598,13 +605,20 @@ impl<'a> Parser<'a> {
                 self.bump();
                 continue;
             }
-            if b.is_ascii_whitespace() || matches!(b, b';' | b',' | b'[' | b']' | b'(' | b')' | b'<' | b'>' | b'"' | b'\'' | b'#') {
+            if b.is_ascii_whitespace()
+                || matches!(
+                    b,
+                    b';' | b',' | b'[' | b']' | b'(' | b')' | b'<' | b'>' | b'"' | b'\'' | b'#'
+                )
+            {
                 break;
             }
             // '.' is allowed inside PN_LOCAL, but not as the trailing statement terminator
             if b == b'.' {
                 let next = self.src.get(self.pos + 1).copied();
-                if next.is_none_or(|n| n.is_ascii_whitespace() || matches!(n, b';' | b',' | b']' | b')' | b'#')) {
+                if next.is_none_or(|n| {
+                    n.is_ascii_whitespace() || matches!(n, b';' | b',' | b']' | b')' | b'#')
+                }) {
                     break;
                 }
             }
@@ -615,7 +629,8 @@ impl<'a> Parser<'a> {
             return Err(self.err(format!("unexpected token '{token}'")));
         };
         let prefix = std::str::from_utf8(&self.src[start..colon_pos]).map_err(|e| self.err(e))?;
-        let local = std::str::from_utf8(&self.src[colon_pos + 1..self.pos]).map_err(|e| self.err(e))?;
+        let local =
+            std::str::from_utf8(&self.src[colon_pos + 1..self.pos]).map_err(|e| self.err(e))?;
         let ns = self
             .prefixes
             .get(prefix)
@@ -634,10 +649,9 @@ impl<'a> Parser<'a> {
                 break;
             }
             if b == b'.'
-                && self
-                    .src
-                    .get(self.pos + 1)
-                    .is_none_or(|n| n.is_ascii_whitespace() || matches!(n, b';' | b',' | b']' | b')'))
+                && self.src.get(self.pos + 1).is_none_or(|n| {
+                    n.is_ascii_whitespace() || matches!(n, b';' | b',' | b']' | b')')
+                })
             {
                 break;
             }
@@ -863,10 +877,14 @@ mod tests {
     ] .
 "#;
         let mut graph = Graph::default();
-        graph.parse_str(ttl, "file:///tmp/gain.lv2/manifest.ttl").unwrap();
+        graph
+            .parse_str(ttl, "file:///tmp/gain.lv2/manifest.ttl")
+            .unwrap();
         let subj = Term::Iri("http://example.org/gain".into());
         assert_eq!(
-            graph.object(&subj, "http://usefulinc.com/ns/doap#name").and_then(Term::as_str),
+            graph
+                .object(&subj, "http://usefulinc.com/ns/doap#name")
+                .and_then(Term::as_str),
             Some("Test Gain")
         );
         assert_eq!(

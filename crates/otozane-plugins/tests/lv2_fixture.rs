@@ -299,15 +299,9 @@ fn lv2_discovery_dsp_latency_bypass_and_state_roundtrip() {
 
     // Instantiate and verify reported latency (64 frames) + stereo & mono across block sizes.
     for channels in [1usize, 2] {
-        let mut inst = instantiate_with_params(
-            plugin,
-            None,
-            &BTreeMap::new(),
-            48_000.0,
-            channels,
-            1024,
-        )
-        .unwrap();
+        let mut inst =
+            instantiate_with_params(plugin, None, &BTreeMap::new(), 48_000.0, channels, 1024)
+                .unwrap();
         assert_eq!(inst.processor.latency(), 64);
         assert_eq!(inst.params.len(), 2);
         assert_eq!(inst.params[0].key, "gain");
@@ -340,15 +334,8 @@ fn lv2_discovery_dsp_latency_bypass_and_state_roundtrip() {
     }
 
     // Verify opaque state save/restore + explicit parameter override.
-    let mut inst = instantiate_with_params(
-        plugin,
-        None,
-        &BTreeMap::new(),
-        48_000.0,
-        1,
-        1024,
-    )
-    .unwrap();
+    let mut inst =
+        instantiate_with_params(plugin, None, &BTreeMap::new(), 48_000.0, 1, 1024).unwrap();
     let mut buf = [0.0f32; 64];
     inst.processor.process(&mut [&mut buf], &[0.25, 1.0]); // latch=1 captures trim=0.5
     let saved = inst.control.save_state().unwrap();
@@ -356,15 +343,8 @@ fn lv2_discovery_dsp_latency_bypass_and_state_roundtrip() {
 
     let mut overrides = BTreeMap::new();
     overrides.insert("gain".into(), 0.5); // plain gain = 1.0, while restored trim = 0.5
-    let mut restored = instantiate_with_params(
-        plugin,
-        Some(&saved),
-        &overrides,
-        48_000.0,
-        1,
-        1024,
-    )
-    .unwrap();
+    let mut restored =
+        instantiate_with_params(plugin, Some(&saved), &overrides, 48_000.0, 1, 1024).unwrap();
     let mut impulse = vec![0.0f32; 128];
     impulse[0] = 1.0;
     restored

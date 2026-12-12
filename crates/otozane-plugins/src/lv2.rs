@@ -148,7 +148,9 @@ pub(crate) fn instantiate(
     let desc_ptr = module.find_descriptor(&meta.uri)?;
     // SAFETY: `desc_ptr` is a static LV2 descriptor owned by `module`.
     let desc = unsafe { &*desc_ptr };
-    let instantiate_fn = desc.instantiate.ok_or("LV2 descriptor missing instantiate")?;
+    let instantiate_fn = desc
+        .instantiate
+        .ok_or("LV2 descriptor missing instantiate")?;
     let connect_port_fn = desc
         .connect_port
         .ok_or("LV2 descriptor missing connect_port")?;
@@ -972,7 +974,10 @@ mod tests {
             scale_points: vec![],
         });
         let mid = log.denormalize(0.5);
-        assert!((mid - (20.0_f32 * 20_000.0_f32).sqrt()).abs() < 1.0, "{mid}");
+        assert!(
+            (mid - (20.0_f32 * 20_000.0_f32).sqrt()).abs() < 1.0,
+            "{mid}"
+        );
         assert!((log.normalize(mid) - 0.5).abs() < 1e-4);
 
         let enum_map = ControlMapping::from_meta(&ControlPortMeta {

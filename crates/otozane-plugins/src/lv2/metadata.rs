@@ -137,7 +137,10 @@ pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
             .collect();
         let mut added = false;
         for path in see_also {
-            if !path.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttl")) {
+            if !path
+                .extension()
+                .is_some_and(|e| e.eq_ignore_ascii_case("ttl"))
+            {
                 continue;
             }
             let Ok(canon) = path.canonicalize() else {
@@ -163,13 +166,19 @@ pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
                 .as_iri()
                 .is_some_and(|iri| iri.starts_with(LV2_PREFIX) && iri.ends_with("Plugin")))
             || triple.predicate == LV2_BINARY;
-        if is_plugin && let Some(uri) = triple.subject.as_iri() && seen_uris.insert(uri.to_owned()) {
+        if is_plugin
+            && let Some(uri) = triple.subject.as_iri()
+            && seen_uris.insert(uri.to_owned())
+        {
             plugin_uris.push(uri.to_owned());
         }
     }
 
     if plugin_uris.is_empty() {
-        return Err(format!("{}: no LV2 plugins declared in manifest", bundle_dir.display()));
+        return Err(format!(
+            "{}: no LV2 plugins declared in manifest",
+            bundle_dir.display()
+        ));
     }
 
     let mut out = Vec::new();
