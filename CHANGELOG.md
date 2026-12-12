@@ -3,6 +3,37 @@
 Every release has a section here. The release workflow publishes the section
 for the tagged version as the GitHub release notes and fails if it is missing.
 
+## 0.7.0 - 2026-12-12
+
+### New
+
+- **CLAP plugins.** Native Linux and Apple Silicon macOS CLAP audio effects
+  now load alongside VST3 and JSFX plugins. Otozane scans `~/.clap`,
+  `/usr/lib/clap` (Linux), `~/Library/Audio/Plug-Ins/CLAP`,
+  `/Library/Audio/Plug-Ins/CLAP` (macOS), and extra paths from `CLAP_PATH`.
+  Parameters and supported plugin state are saved in profiles.
+- **macOS VST3 plugins.** Native Apple Silicon and universal `.vst3` bundles
+  in `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3` now
+  scan and run on macOS, with parameters and state saved in profiles.
+
+### Changed
+
+- **Manual-only updates.** **Settings → Updates** now checks for new versions,
+  shows release notes and channel-specific instructions, and opens the GitHub
+  release page instead of installing updates in-app. Tarball installs via
+  `install.sh` now roll back automatically if a file swap fails.
+- **Supported Linux architecture.** Release packages now target Linux `x86_64`
+  and macOS Apple Silicon (`arm64`); Linux `aarch64` release builds have been
+  dropped.
+
+### Fixed
+
+- **macOS:** installing or reinstalling the virtual microphone HAL driver now
+  sets `root:wheel` ownership and recovers cleanly if an installation fails.
+- MIDI-only VST3 effects are hidden from the plugin browser.
+
+**Full diff**: https://github.com/binido/Otozane/compare/v0.6.2...v0.7.0
+
 ## 0.6.2 - 2026-11-28
 
 ### Fixed
