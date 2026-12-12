@@ -1,5 +1,5 @@
 use super::audio::{AuAudio, RenderInput, input_callback_fn};
-use super::{MAX_LATENCY_FRAMES, format_component_uid, parse_component_uid};
+use super::{format_component_uid, parse_component_uid};
 use crate::{Instance, PluginControl};
 use otozane_core::config::{PluginFormat, PluginRef};
 use otozane_core::dsp::Delay;
@@ -13,6 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_PARAMS: usize = 1024;
+const MAX_LATENCY_FRAMES: usize = 48_000;
 
 const K_AUDIO_UNIT_TYPE_EFFECT: u32 = u32::from_be_bytes(*b"aufx");
 const K_AUDIO_COMPONENT_FLAG_IS_V3_AUDIO_UNIT: u32 = 4;

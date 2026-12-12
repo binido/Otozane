@@ -24,9 +24,6 @@ use otozane_core::config::PluginRef;
 use otozane_core::protocol::PluginInfo;
 use std::collections::BTreeMap;
 
-/// Maximum latency accepted from an Audio Unit (1 second at 48 kHz).
-pub(crate) const MAX_LATENCY_FRAMES: usize = 48_000;
-
 /// Encodes an `(type, subType, manufacturer)` `AudioComponentDescription` tuple
 /// as a canonical lowercase hex string `tttttttt:ssssssss:mmmmmmmm`.
 pub fn format_component_uid(component_type: u32, sub_type: u32, manufacturer: u32) -> String {
