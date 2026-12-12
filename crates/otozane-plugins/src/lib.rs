@@ -71,7 +71,9 @@ pub fn instantiate_with_params(
         PluginFormat::Clap => {
             clap::instantiate(plugin, state, params, sample_rate, channels, max_block)
         }
-        PluginFormat::Au => au::instantiate(plugin, state, params, sample_rate, channels, max_block),
+        PluginFormat::Au => {
+            au::instantiate(plugin, state, params, sample_rate, channels, max_block)
+        }
     }
 }
 
@@ -311,7 +313,7 @@ pub fn search_dirs(extra: &[String]) -> Vec<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::Command;
+    use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
     #[test]

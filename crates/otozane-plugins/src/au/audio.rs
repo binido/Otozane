@@ -1,4 +1,7 @@
-use super::macos::{AuLease, AuParam, AudioBuffer, AudioBufferList2, AudioTimeStamp, audio_unit_render, audio_unit_set_parameter, render_input_callback};
+use super::macos::{
+    AuLease, AuParam, AudioBuffer, AudioBufferList2, AudioTimeStamp, audio_unit_render,
+    audio_unit_set_parameter, render_input_callback,
+};
 use otozane_core::dsp::Delay;
 use otozane_core::effects::Processor;
 use std::sync::Arc;
@@ -90,7 +93,7 @@ impl Processor for AuAudio {
             }
         }
 
-        let byte_size = (frames * std::mem::size_of::<f32>()) as u32;
+        let byte_size = std::mem::size_of_val(channels[0]) as u32;
         self.abl.number_buffers = self.channels as u32;
         for (index, buf) in self.output.iter_mut().take(self.channels).enumerate() {
             buf[..frames].fill(0.0);
@@ -148,8 +151,13 @@ impl Processor for AuAudio {
     }
 }
 
-pub(super) fn input_callback_fn()
--> unsafe extern "C" fn(*mut std::ffi::c_void, *mut u32, *const AudioTimeStamp, u32, u32, *mut AudioBufferList2) -> i32
-{
+pub(super) fn input_callback_fn() -> unsafe extern "C" fn(
+    *mut std::ffi::c_void,
+    *mut u32,
+    *const AudioTimeStamp,
+    u32,
+    u32,
+    *mut AudioBufferList2,
+) -> i32 {
     render_input_callback
 }

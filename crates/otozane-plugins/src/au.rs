@@ -45,8 +45,7 @@ pub fn parse_component_uid(uid: &str) -> Result<(u32, u32, u32), String> {
     Ok((
         parse_fourcc_or_hex(a).ok_or_else(|| format!("invalid AU component type '{a}'"))?,
         parse_fourcc_or_hex(b).ok_or_else(|| format!("invalid AU component subtype '{b}'"))?,
-        parse_fourcc_or_hex(c)
-            .ok_or_else(|| format!("invalid AU component manufacturer '{c}'"))?,
+        parse_fourcc_or_hex(c).ok_or_else(|| format!("invalid AU component manufacturer '{c}'"))?,
     ))
 }
 

@@ -208,10 +208,7 @@ unsafe extern "C" {
         in_component: AudioComponent,
         in_desc: *const AudioComponentDescription,
     ) -> AudioComponent;
-    fn AudioComponentCopyName(
-        in_component: AudioComponent,
-        out_name: *mut CFStringRef,
-    ) -> i32;
+    fn AudioComponentCopyName(in_component: AudioComponent, out_name: *mut CFStringRef) -> i32;
     fn AudioComponentGetDescription(
         in_component: AudioComponent,
         out_desc: *mut AudioComponentDescription,
@@ -455,7 +452,8 @@ impl PluginControl for AuControl {
         if let Some(param) = self.params.get(index) {
             // SAFETY: `self.lease.unit` is initialized and `AudioUnitSetParameter` is
             // real-time/thread-safe.
-            let _ = unsafe { audio_unit_set_parameter(self.lease.unit, param.id, param.plain(value)) };
+            let _ =
+                unsafe { audio_unit_set_parameter(self.lease.unit, param.id, param.plain(value)) };
         }
     }
 
@@ -624,9 +622,8 @@ pub fn instantiate(
             let norm = saved.clamp(0.0, 1.0);
             values[index] = norm;
             // SAFETY: `opened.lease.unit` is initialized.
-            let _ = unsafe {
-                audio_unit_set_parameter(opened.lease.unit, param.id, param.plain(norm))
-            };
+            let _ =
+                unsafe { audio_unit_set_parameter(opened.lease.unit, param.id, param.plain(norm)) };
         }
     }
 
@@ -838,7 +835,9 @@ fn open_and_configure(
         )
     };
     if cb_status != 0 {
-        return Err(format!("Audio Unit failed to register input callback ({cb_status})"));
+        return Err(format!(
+            "Audio Unit failed to register input callback ({cb_status})"
+        ));
     }
 
     // SAFETY: `unit` is configured and ready for initialization.
@@ -907,12 +906,14 @@ fn supported_channel_infos(unit: AudioComponentInstance) -> Option<Vec<AUChannel
 }
 
 fn supports_channels(infos: &[AUChannelInfo], ch: i16) -> bool {
-    infos.iter().any(|info| match (info.in_channels, info.out_channels) {
-        (-1, -1) | (-1, -2) | (-2, -1) => true,
-        (-1, out_ch) | (-2, out_ch) => out_ch == ch,
-        (in_ch, -1) | (in_ch, -2) => in_ch == ch,
-        (in_ch, out_ch) => in_ch == ch && out_ch == ch,
-    })
+    infos
+        .iter()
+        .any(|info| match (info.in_channels, info.out_channels) {
+            (-1, -1) | (-1, -2) | (-2, -1) => true,
+            (-1, out_ch) | (-2, out_ch) => out_ch == ch,
+            (in_ch, -1) | (in_ch, -2) => in_ch == ch,
+            (in_ch, out_ch) => in_ch == ch && out_ch == ch,
+        })
 }
 
 fn restore_class_info(unit: AudioComponentInstance, bytes: &[u8]) -> Result<(), String> {
@@ -1058,9 +1059,8 @@ fn discover_parameters(
             s
         } else {
             // SAFETY: `pinfo.name` is a 52-byte C string buffer; bound the search to 52 bytes.
-            let bytes: &[u8] = unsafe {
-                std::slice::from_raw_parts(pinfo.name.as_ptr().cast(), pinfo.name.len())
-            };
+            let bytes: &[u8] =
+                unsafe { std::slice::from_raw_parts(pinfo.name.as_ptr().cast(), pinfo.name.len()) };
             let len = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
             String::from_utf8_lossy(&bytes[..len]).into_owned()
         };
@@ -1070,7 +1070,10 @@ fn discover_parameters(
         }
 
         if pinfo.flags & K_AUDIO_UNIT_PARAMETER_FLAG_IS_WRITABLE == 0
-            || pinfo.flags & (K_AUDIO_UNIT_PARAMETER_FLAG_METER_READ_ONLY | K_AUDIO_UNIT_PARAMETER_FLAG_PLOT_HISTORY) != 0
+            || pinfo.flags
+                & (K_AUDIO_UNIT_PARAMETER_FLAG_METER_READ_ONLY
+                    | K_AUDIO_UNIT_PARAMETER_FLAG_PLOT_HISTORY)
+                != 0
         {
             continue;
         }
@@ -1108,13 +1111,7 @@ fn discover_parameters(
         let mut current = pinfo.default_value;
         // SAFETY: `unit` is initialized.
         let _ = unsafe {
-            AudioUnitGetParameter(
-                unit,
-                param_id,
-                K_AUDIO_UNIT_SCOPE_GLOBAL,
-                0,
-                &mut current,
-            )
+            AudioUnitGetParameter(unit, param_id, K_AUDIO_UNIT_SCOPE_GLOBAL, 0, &mut current)
         };
         let initial = if current.is_finite() {
             param.normalize(current)
