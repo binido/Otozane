@@ -16,8 +16,7 @@ use ffi::{
 };
 use metadata::{
     BUF_SIZE_BOUNDED, ControlPortMeta, LV2_HARD_RT_CAPABLE, LV2_IN_PLACE_BROKEN, LV2_IS_LIVE,
-    OPTIONS_OPTIONS_URI, PortKind, STATE_INTERFACE_URI, STATE_LOAD_DEFAULT_URI, URID_MAP_URI,
-    URID_UNMAP_URI,
+    OPTIONS_OPTIONS_URI, PortKind, STATE_INTERFACE_URI, URID_MAP_URI, URID_UNMAP_URI,
 };
 use module::Module;
 use otozane_core::config::{PluginFormat, PluginRef};
@@ -32,6 +31,7 @@ use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex};
 
 const MAX_LATENCY_FRAMES: usize = 48_000;
+const MAX_STATE_ENTRIES: usize = 4096;
 const STATE_MAGIC: &[u8; 8] = b"OTZLV2S1";
 const ATOM_INT_URI: &str = "http://lv2plug.in/ns/ext/atom#Int";
 const ATOM_FLOAT_URI: &str = "http://lv2plug.in/ns/ext/atom#Float";
@@ -157,14 +157,14 @@ pub(crate) fn instantiate(
     let run_fn = desc.run.ok_or("LV2 descriptor missing run")?;
 
     let urid_host = Arc::new(UridHost::new());
-    let mut urid_map_c = Lv2UridMap {
+    let mut urid_map_c = Box::new(Lv2UridMap {
         handle: Arc::as_ptr(&urid_host).cast_mut().cast(),
         map: urid_map_cb,
-    };
-    let mut urid_unmap_c = Lv2UridUnmap {
+    });
+    let mut urid_unmap_c = Box::new(Lv2UridUnmap {
         handle: Arc::as_ptr(&urid_host).cast_mut().cast(),
         unmap: urid_unmap_cb,
-    };
+    });
 
     let min_block_val: i32 = 1;
     let max_block_val: i32 = max_block as i32;
@@ -221,15 +221,14 @@ pub(crate) fn instantiate(
     let feat_live_uri = CString::new(LV2_IS_LIVE).unwrap();
     let feat_in_place_uri = CString::new(LV2_IN_PLACE_BROKEN).unwrap();
     let feat_options_uri = CString::new(OPTIONS_OPTIONS_URI).unwrap();
-    let feat_load_default_uri = CString::new(STATE_LOAD_DEFAULT_URI).unwrap();
 
     let f_map = Lv2Feature {
         uri: feat_urid_map_uri.as_ptr(),
-        data: (&raw mut urid_map_c).cast(),
+        data: (&raw mut *urid_map_c).cast(),
     };
     let f_unmap = Lv2Feature {
         uri: feat_urid_unmap_uri.as_ptr(),
-        data: (&raw mut urid_unmap_c).cast(),
+        data: (&raw mut *urid_unmap_c).cast(),
     };
     let f_bounded = Lv2Feature {
         uri: feat_bounded_uri.as_ptr(),
@@ -251,11 +250,7 @@ pub(crate) fn instantiate(
         uri: feat_options_uri.as_ptr(),
         data: options.as_ptr().cast_mut().cast(),
     };
-    let f_load_default = Lv2Feature {
-        uri: feat_load_default_uri.as_ptr(),
-        data: null_mut(),
-    };
-    let feature_ptrs: [*const Lv2Feature; 9] = [
+    let feature_ptrs: [*const Lv2Feature; 8] = [
         &raw const f_map,
         &raw const f_unmap,
         &raw const f_bounded,
@@ -263,7 +258,6 @@ pub(crate) fn instantiate(
         &raw const f_live,
         &raw const f_in_place,
         &raw const f_options,
-        &raw const f_load_default,
         null(),
     ];
 
@@ -292,6 +286,8 @@ pub(crate) fn instantiate(
         descriptor: desc_ptr,
         run: run_fn,
         activated: false,
+        _urid_map: urid_map_c,
+        _urid_unmap: urid_unmap_c,
         _urid_host: urid_host.clone(),
         _module: module,
     };
@@ -377,8 +373,9 @@ pub(crate) fn instantiate(
                 audio_out_idx += 1;
             }
             PortKind::ControlInput(ctrl) => {
+                let ctrl = ctrl.scaled(sample_rate);
                 let slot = control_in_vec.len();
-                let mapping = ControlMapping::from_meta(ctrl);
+                let mapping = ControlMapping::from_meta(&ctrl);
                 let mut norm = mapping.normalize(ctrl.default);
                 if ctrl.bypass {
                     control_in_vec.push(1.0f32.clamp(ctrl.min, ctrl.max));
@@ -456,6 +453,8 @@ pub(crate) fn instantiate(
         if reported.is_finite() && reported > 0.0 {
             latency = reported.round() as usize;
             if latency > MAX_LATENCY_FRAMES {
+                // Drop `lease` (runs deactivate/cleanup) before connected port buffers are freed.
+                drop(lease);
                 return Err(format!(
                     "LV2 plugin '{}' reports {latency} frames of latency, exceeding the {MAX_LATENCY_FRAMES}-frame limit",
                     meta.name
@@ -556,6 +555,12 @@ impl PluginControl for Lv2Control {
         if status != LV2_STATE_SUCCESS {
             return Err(format!("LV2 state save failed (status {status})"));
         }
+        if ctx.entries.len() > MAX_STATE_ENTRIES {
+            return Err(format!(
+                "LV2 state entry count ({}) exceeds {MAX_STATE_ENTRIES}-entry limit",
+                ctx.entries.len()
+            ));
+        }
         Ok(encode_state_blob(&ctx.entries))
     }
 
@@ -593,9 +598,12 @@ impl ControlMapping {
     }
 
     fn normalize(&self, plain: f32) -> f32 {
-        let clamped = plain.clamp(self.min, self.max);
+        let min = f64::from(self.min);
+        let max = f64::from(self.max);
+        let clamped = f64::from(plain.clamp(self.min, self.max));
+        let span = max - min;
         if self.toggled {
-            return if clamped >= (self.min + self.max) * 0.5 {
+            return if clamped >= min + span * 0.5 {
                 1.0
             } else {
                 0.0
@@ -603,52 +611,50 @@ impl ControlMapping {
         }
         if self.enumeration {
             let mut best_idx = 0usize;
-            let mut best_dist = f32::INFINITY;
+            let mut best_dist = f64::INFINITY;
             for (idx, (_, val)) in self.scale_points.iter().enumerate() {
-                let d = (clamped - *val).abs();
+                let d = (clamped - f64::from(*val)).abs();
                 if d < best_dist {
                     best_dist = d;
                     best_idx = idx;
                 }
             }
-            let denom = self.scale_points.len().saturating_sub(1).max(1) as f32;
-            return (best_idx as f32 / denom).clamp(0.0, 1.0);
+            let denom = self.scale_points.len().saturating_sub(1).max(1) as f64;
+            return (best_idx as f64 / denom).clamp(0.0, 1.0) as f32;
         }
-        let span = self.max - self.min;
-        if span <= f32::EPSILON {
+        if span <= f64::from(f32::EPSILON) {
             return 0.0;
         }
         if self.logarithmic {
-            let ratio = (clamped / self.min).ln() / (self.max / self.min).ln();
-            return ratio.clamp(0.0, 1.0);
+            let ratio = (clamped / min).ln() / (max / min).ln();
+            return ratio.clamp(0.0, 1.0) as f32;
         }
-        ((clamped - self.min) / span).clamp(0.0, 1.0)
+        ((clamped - min) / span).clamp(0.0, 1.0) as f32
     }
 
     fn denormalize(&self, norm: f32) -> f32 {
-        let norm = if norm.is_finite() {
+        let norm = f64::from(if norm.is_finite() {
             norm.clamp(0.0, 1.0)
         } else {
             0.0
-        };
+        });
         if self.toggled {
             return if norm >= 0.5 { self.max } else { self.min };
         }
         if self.enumeration {
             let max_idx = self.scale_points.len().saturating_sub(1);
-            let idx = ((norm * max_idx as f32).round() as usize).min(max_idx);
+            let idx = ((norm * max_idx as f64).round() as usize).min(max_idx);
             return self.scale_points[idx].1.clamp(self.min, self.max);
         }
+        let min = f64::from(self.min);
+        let max = f64::from(self.max);
         let plain = if self.logarithmic {
-            self.min * (self.max / self.min).powf(norm)
+            min * (max / min).powf(norm)
         } else {
-            self.min + norm * (self.max - self.min)
+            min + norm * (max - min)
         };
-        if self.integer {
-            plain.round().clamp(self.min, self.max)
-        } else {
-            plain.clamp(self.min, self.max)
-        }
+        let result = if self.integer { plain.round() } else { plain };
+        (result as f32).clamp(self.min, self.max)
     }
 
     fn to_param_desc(&self, symbol: &str, default_norm: f32) -> ParamDesc {
@@ -690,15 +696,10 @@ impl ControlMapping {
             return self.scale_points[idx].0.clone();
         }
         let plain = self.denormalize(norm);
-        let num = if self.integer {
+        if self.integer {
             format!("{}", plain.round() as i32)
         } else {
             format!("{plain:.2}")
-        };
-        if self.unit.is_empty() {
-            num
-        } else {
-            format!("{num} {}", self.unit)
         }
     }
 }
@@ -891,7 +892,7 @@ fn decode_state_blob(bytes: &[u8]) -> Result<Vec<StateEntry>, String> {
     }
     let mut pos = 8usize;
     let count = read_u32(bytes, &mut pos)? as usize;
-    if count > 4096 {
+    if count > MAX_STATE_ENTRIES {
         return Err("LV2 state entry count exceeds limit".into());
     }
     let mut entries = Vec::with_capacity(count);
@@ -1018,5 +1019,101 @@ mod tests {
         assert_eq!(decoded[0].key_uri, "http://example.org/k");
         assert_eq!(decoded[0].value, 0.75f32.to_le_bytes());
         assert!(decode_state_blob(b"bad").is_err());
+    }
+
+    #[test]
+    fn wide_finite_control_bounds_do_not_overflow_and_unit_is_not_duplicated() {
+        let wide = ControlMapping::from_meta(&ControlPortMeta {
+            name: "Wide".into(),
+            min: -3.0e38,
+            max: 3.0e38,
+            default: 0.0,
+            unit: "dB".into(),
+            toggled: false,
+            integer: false,
+            logarithmic: false,
+            enumeration: false,
+            hidden: false,
+            bypass: false,
+            sample_rate: false,
+            scale_points: vec![],
+        });
+        let mid_norm = wide.normalize(0.0);
+        assert!(
+            mid_norm.is_finite() && (mid_norm - 0.5).abs() < 1e-5,
+            "{mid_norm}"
+        );
+        let mid_plain = wide.denormalize(0.5);
+        assert!(
+            mid_plain.is_finite() && mid_plain.abs() < 1.0e32,
+            "{mid_plain}"
+        );
+        assert!(wide.denormalize(1.0).is_finite());
+        assert!(wide.denormalize(0.0).is_finite());
+
+        let db = ControlMapping::from_meta(&ControlPortMeta {
+            name: "Gain".into(),
+            min: -60.0,
+            max: 12.0,
+            default: 0.0,
+            unit: "dB".into(),
+            toggled: false,
+            integer: false,
+            logarithmic: false,
+            enumeration: false,
+            hidden: false,
+            bypass: false,
+            sample_rate: false,
+            scale_points: vec![],
+        });
+        let formatted = db.format_value(0.75);
+        assert_eq!(formatted, "-6.00");
+        assert!(!formatted.contains("dB"));
+    }
+
+    #[test]
+    fn rejects_state_load_default_feature_and_oversized_state_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("default_state.lv2");
+        std::fs::create_dir_all(&bundle).unwrap();
+        std::fs::write(bundle.join("test.so"), b"").unwrap();
+        std::fs::write(
+            bundle.join("manifest.ttl"),
+            r#"
+@prefix lv2:   <http://lv2plug.in/ns/lv2core#> .
+@prefix state: <http://lv2plug.in/ns/ext/state#> .
+
+<http://example.org/default-state>
+    a lv2:Plugin ;
+    lv2:binary <test.so> ;
+    lv2:requiredFeature state:loadDefaultState ;
+    lv2:port [
+        a lv2:AudioPort , lv2:InputPort ;
+        lv2:index 0 ;
+        lv2:symbol "in" ;
+    ] , [
+        a lv2:AudioPort , lv2:OutputPort ;
+        lv2:index 1 ;
+        lv2:symbol "out" ;
+    ] .
+"#,
+        )
+        .unwrap();
+        let err = metadata::load_bundle(&bundle).unwrap_err();
+        assert!(err.contains("state#loadDefaultState"), "{err}");
+
+        // Over-limit state entries are rejected on save before encoding an un-restorable blob.
+        let mut entries = Vec::with_capacity(MAX_STATE_ENTRIES + 1);
+        for i in 0..=MAX_STATE_ENTRIES {
+            entries.push(StateEntry {
+                key_uri: format!("http://example.org/k{i}"),
+                type_uri: ATOM_FLOAT_URI.into(),
+                flags: LV2_STATE_IS_POD | LV2_STATE_IS_PORTABLE,
+                value: vec![0, 0, 0, 0],
+            });
+        }
+        assert!(entries.len() > MAX_STATE_ENTRIES);
+        let blob = encode_state_blob(&entries);
+        assert!(decode_state_blob(&blob).is_err());
     }
 }

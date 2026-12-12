@@ -1,7 +1,7 @@
 //! Real-time LV2 audio processor with preallocated port buffers.
 
 use super::ControlMapping;
-use super::ffi::{Lv2Descriptor, Lv2Handle};
+use super::ffi::{Lv2Descriptor, Lv2Handle, Lv2UridMap, Lv2UridUnmap};
 use super::module::Module;
 use otozane_core::effects::Processor;
 use std::sync::Arc;
@@ -11,6 +11,8 @@ pub(super) struct Lv2Lease {
     pub(super) descriptor: *const Lv2Descriptor,
     pub(super) run: unsafe extern "C" fn(Lv2Handle, u32),
     pub(super) activated: bool,
+    pub(super) _urid_map: Box<Lv2UridMap>,
+    pub(super) _urid_unmap: Box<Lv2UridUnmap>,
     pub(super) _urid_host: Arc<super::UridHost>,
     pub(super) _module: Arc<Module>,
 }
