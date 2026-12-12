@@ -492,13 +492,11 @@ impl Service {
         let cancelled = cancel.clone();
         let thread = std::thread::spawn(move || {
             let exe = std::env::current_exe().unwrap_or_else(|_| "otozaned".into());
-            if let Some(list) = otozane_plugins::scan_dirs(
-                &dirs,
-                &clap_dirs,
-                &au_components,
-                &exe,
-                || cancelled.load(Ordering::Relaxed),
-            ) {
+            if let Some(list) =
+                otozane_plugins::scan_dirs(&dirs, &clap_dirs, &au_components, &exe, || {
+                    cancelled.load(Ordering::Relaxed)
+                })
+            {
                 if let Ok(json) = serde_json::to_string_pretty(&list) {
                     let tmp = cache.with_extension("json.tmp");
                     if std::fs::write(&tmp, json).is_ok() {
