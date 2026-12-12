@@ -100,6 +100,36 @@ pub fn scan_bundle(path: &std::path::Path) -> Result<Vec<PluginInfo>, String> {
         .collect())
 }
 
+/// Moves the scanner helper's stdout pipe to a private cloexec descriptor and
+/// redirects `STDOUT_FILENO` to `STDERR_FILENO` (or `/dev/null`) so native
+/// plugin writes to stdout cannot corrupt the JSON response.
+pub fn isolate_scanner_stdout() -> Option<std::fs::File> {
+    isolate_stdout_fds(libc::STDOUT_FILENO, libc::STDERR_FILENO)
+}
+
+fn isolate_stdout_fds(stdout_fd: i32, stderr_fd: i32) -> Option<std::fs::File> {
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    // SAFETY: duplicating `stdout_fd` with F_DUPFD_CLOEXEC leaves `stdout_fd`
+    // intact and returns a new owned file descriptor on success.
+    let saved = unsafe { libc::fcntl(stdout_fd, libc::F_DUPFD_CLOEXEC, 3) };
+    if saved < 0 {
+        return None;
+    }
+    // SAFETY: `saved` is a newly created descriptor owned exclusively by this File.
+    let out = unsafe { std::fs::File::from_raw_fd(saved) };
+
+    // SAFETY: redirecting `stdout_fd` to `stderr_fd` (bound to /dev/null by the
+    // parent) keeps plugin stdout writes off the JSON pipe.
+    if unsafe { libc::dup2(stderr_fd, stdout_fd) } == -1
+        && let Ok(devnull) = std::fs::OpenOptions::new().write(true).open("/dev/null")
+    {
+        // SAFETY: `devnull` is an open file descriptor for `/dev/null`.
+        let _ = unsafe { libc::dup2(devnull.as_raw_fd(), stdout_fd) };
+    }
+    Some(out)
+}
+
 /// Scans the supplied roots, plus CLAP-only roots for CLAP candidates.
 /// A separate helper runs for each native candidate. JSFX metadata is read
 /// in this process without loading the script.
@@ -416,5 +446,39 @@ printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":
         );
         let unique: std::collections::HashSet<_> = dirs.iter().collect();
         assert_eq!(unique.len(), dirs.len());
+    }
+
+    #[test]
+    fn scanner_stdout_isolation_redirects_plugin_writes_off_json_pipe() {
+        use std::io::{Read, Write};
+        use std::os::fd::FromRawFd;
+
+        let mut json_pipe = [0; 2];
+        let mut stderr_pipe = [0; 2];
+        // SAFETY: both arrays are valid 2-element buffers for `pipe`.
+        assert_eq!(unsafe { libc::pipe(json_pipe.as_mut_ptr()) }, 0);
+        assert_eq!(unsafe { libc::pipe(stderr_pipe.as_mut_ptr()) }, 0);
+
+        let mut isolated = super::isolate_stdout_fds(json_pipe[1], stderr_pipe[1]).unwrap();
+        // SAFETY: `json_pipe[1]` now points to `stderr_pipe[1]`, simulating a
+        // plugin writing directly to C stdout after isolation.
+        let mut fake_stdout = unsafe { std::fs::File::from_raw_fd(json_pipe[1]) };
+        let mut json_reader = unsafe { std::fs::File::from_raw_fd(json_pipe[0]) };
+        let mut stderr_reader = unsafe { std::fs::File::from_raw_fd(stderr_pipe[0]) };
+        // SAFETY: close the original write end so readers reach EOF once dropped.
+        unsafe { libc::close(stderr_pipe[1]) };
+
+        writeln!(fake_stdout, "[dpf] TODO Lookup(19)").unwrap();
+        drop(fake_stdout);
+        writeln!(isolated, "[]").unwrap();
+        drop(isolated);
+
+        let mut json_out = String::new();
+        json_reader.read_to_string(&mut json_out).unwrap();
+        let mut stderr_out = String::new();
+        stderr_reader.read_to_string(&mut stderr_out).unwrap();
+
+        assert_eq!(json_out, "[]\n");
+        assert!(stderr_out.contains("[dpf] TODO Lookup(19)"));
     }
 }
