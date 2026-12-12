@@ -41,7 +41,6 @@ pub const URID_UNMAP_URI: &str = "http://lv2plug.in/ns/ext/urid#unmap";
 pub const BUF_SIZE_BOUNDED: &str = "http://lv2plug.in/ns/ext/buf-size#boundedBlockLength";
 pub const OPTIONS_OPTIONS_URI: &str = "http://lv2plug.in/ns/ext/options#options";
 pub const STATE_INTERFACE_URI: &str = "http://lv2plug.in/ns/ext/state#interface";
-pub const STATE_LOAD_DEFAULT_URI: &str = "http://lv2plug.in/ns/ext/state#loadDefaultState";
 
 pub const PPROPS_LOGARITHMIC: &str = "http://lv2plug.in/ns/ext/port-props#logarithmic";
 pub const LV2_LOGARITHMIC: &str = "http://lv2plug.in/ns/lv2core#logarithmic";
@@ -65,7 +64,6 @@ const SUPPORTED_FEATURES: &[&str] = &[
     URID_UNMAP_URI,
     BUF_SIZE_BOUNDED,
     OPTIONS_OPTIONS_URI,
-    STATE_LOAD_DEFAULT_URI,
 ];
 
 #[derive(Debug, Clone)]
@@ -376,16 +374,17 @@ fn parse_port(graph: &Graph, port: &Term) -> Result<PortMeta, String> {
         });
     }
     if is_control && is_output {
-        let reports_latency = graph.has_triple(
-            port,
-            LV2_PORT_PROPERTY,
-            &Term::Iri(LV2_REPORTS_LATENCY.into()),
-        ) || graph.has_triple(port, LV2_DESIGNATION, &Term::Iri(LV2_LATENCY.into()))
-            || graph.has_triple(
+        let reports_latency =
+            graph.has_triple(
                 port,
-                LV2_DESIGNATION,
+                LV2_PORT_PROPERTY,
                 &Term::Iri(LV2_REPORTS_LATENCY.into()),
-            );
+            ) || graph.has_triple(port, LV2_DESIGNATION, &Term::Iri(LV2_LATENCY.into()))
+                || graph.has_triple(
+                    port,
+                    LV2_DESIGNATION,
+                    &Term::Iri(LV2_REPORTS_LATENCY.into()),
+                );
         return Ok(PortMeta {
             index,
             symbol,

@@ -57,6 +57,7 @@ typedef struct {
     float ring[DELAY_FRAMES];
     uint32_t pos;
     float trim;
+    LV2_URID_Map* map;
     LV2_URID trim_key;
     LV2_URID float_type;
 } TestGain;
@@ -82,6 +83,7 @@ static LV2_Handle instantiate(
     TestGain* self = (TestGain*)calloc(1, sizeof(TestGain));
     if (!self) return NULL;
     self->trim = 1.0f;
+    self->map = map;
     self->trim_key = map->map(map->handle, "http://example.org/otozane-test-gain#trim");
     self->float_type = map->map(map->handle, "http://lv2plug.in/ns/ext/atom#Float");
     return self;
@@ -141,6 +143,8 @@ static int32_t state_save(
     (void)flags;
     (void)features;
     TestGain* self = (TestGain*)instance;
+    // Exercise stored LV2_URID_Map* after instantiate() has returned (verifies heap-pinned URID struct).
+    (void)self->map->map(self->map->handle, "http://example.org/otozane-test-gain#saved");
     return store(handle, self->trim_key, &self->trim, sizeof(float), self->float_type, 1 | 2);
 }
 
