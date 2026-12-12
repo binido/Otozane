@@ -4,6 +4,7 @@
 pub mod au;
 pub mod clap;
 pub mod jsfx;
+pub mod lv2;
 pub mod vst3;
 
 use otozane_core::config::{PluginFormat, PluginRef};
@@ -74,6 +75,7 @@ pub fn instantiate_with_params(
         PluginFormat::Au => {
             au::instantiate(plugin, state, params, sample_rate, channels, max_block)
         }
+        PluginFormat::Lv2 => Err("LV2 hosting not yet implemented".into()),
     }
 }
 
