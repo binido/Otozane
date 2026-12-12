@@ -354,9 +354,10 @@ printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":
         .unwrap();
         std::fs::set_permissions(&scanner, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-        let list =
-            super::scan_dirs(&[dir.path().to_path_buf()], &[], &[], &[], &scanner, || false)
-                .unwrap();
+        let list = super::scan_dirs(&[dir.path().to_path_buf()], &[], &[], &[], &scanner, || {
+            false
+        })
+        .unwrap();
         let formats: Vec<_> = list
             .plugins
             .iter()

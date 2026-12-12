@@ -96,7 +96,10 @@ impl Processor for Lv2Audio {
         }
 
         if self.plugin_outputs == 2 && !stereo {
-            let (left, right) = (&self.output_buffers[0][..frames], &self.output_buffers[1][..frames]);
+            let (left, right) = (
+                &self.output_buffers[0][..frames],
+                &self.output_buffers[1][..frames],
+            );
             for (dst, (&l, &r)) in channels[0].iter_mut().zip(left.iter().zip(right.iter())) {
                 *dst = (l + r) * 0.5;
             }

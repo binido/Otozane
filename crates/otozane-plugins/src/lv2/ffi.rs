@@ -35,7 +35,8 @@ pub struct Lv2Descriptor {
             features: *const *const Lv2Feature,
         ) -> Lv2Handle,
     >,
-    pub connect_port: Option<unsafe extern "C" fn(instance: Lv2Handle, port: u32, data: *mut c_void)>,
+    pub connect_port:
+        Option<unsafe extern "C" fn(instance: Lv2Handle, port: u32, data: *mut c_void)>,
     pub activate: Option<unsafe extern "C" fn(instance: Lv2Handle)>,
     pub run: Option<unsafe extern "C" fn(instance: Lv2Handle, sample_count: u32)>,
     pub deactivate: Option<unsafe extern "C" fn(instance: Lv2Handle)>,
