@@ -992,22 +992,33 @@ ex:b ex:port _:out .
         graph.parse_str(doc2, "file:///tmp/doc2.ttl").unwrap();
 
         let a_port = graph
-            .object(&Term::Iri("http://example.org/a".into()), "http://example.org/port")
+            .object(
+                &Term::Iri("http://example.org/a".into()),
+                "http://example.org/port",
+            )
             .unwrap()
             .clone();
         let a_other = graph
-            .object(&Term::Iri("http://example.org/a".into()), "http://example.org/other")
+            .object(
+                &Term::Iri("http://example.org/a".into()),
+                "http://example.org/other",
+            )
             .unwrap()
             .clone();
         let b_port = graph
-            .object(&Term::Iri("http://example.org/b".into()), "http://example.org/port")
+            .object(
+                &Term::Iri("http://example.org/b".into()),
+                "http://example.org/port",
+            )
             .unwrap()
             .clone();
 
         assert_ne!(a_port, a_other);
         assert_ne!(a_port, b_port);
         assert_eq!(
-            graph.object(&a_port, "http://example.org/v").and_then(Term::as_i32),
+            graph
+                .object(&a_port, "http://example.org/v")
+                .and_then(Term::as_i32),
             Some(2)
         );
     }
@@ -1029,15 +1040,21 @@ ex:a ex:d1 1.e2 ; ex:d2 1.E-2 ; ex:i 1 .
         graph.parse_str(valid, "file:///tmp/test.ttl").unwrap();
         let subj = Term::Iri("http://example.org/a".into());
         assert_eq!(
-            graph.object(&subj, "http://example.org/d1").and_then(Term::as_f32),
+            graph
+                .object(&subj, "http://example.org/d1")
+                .and_then(Term::as_f32),
             Some(100.0)
         );
         assert_eq!(
-            graph.object(&subj, "http://example.org/d2").and_then(Term::as_f32),
+            graph
+                .object(&subj, "http://example.org/d2")
+                .and_then(Term::as_f32),
             Some(0.01)
         );
         assert_eq!(
-            graph.object(&subj, "http://example.org/i").and_then(Term::as_i32),
+            graph
+                .object(&subj, "http://example.org/i")
+                .and_then(Term::as_i32),
             Some(1)
         );
     }
