@@ -1,6 +1,7 @@
 //! Third-party plugin hosting. Plugins run in the process that loads them;
 //! there is no crash isolation for instances in the chain.
 
+pub mod au;
 pub mod clap;
 pub mod jsfx;
 pub mod vst3;
@@ -70,6 +71,7 @@ pub fn instantiate_with_params(
         PluginFormat::Clap => {
             clap::instantiate(plugin, state, params, sample_rate, channels, max_block)
         }
+        PluginFormat::Au => au::instantiate(plugin, state, params, sample_rate, channels, max_block),
     }
 }
 
@@ -102,10 +104,11 @@ pub fn scan_bundle(path: &std::path::Path) -> Result<Vec<PluginInfo>, String> {
 pub fn scan_dirs(
     dirs: &[std::path::PathBuf],
     clap_dirs: &[std::path::PathBuf],
+    au_components: &[String],
     scanner: &std::path::Path,
     cancelled: impl Fn() -> bool,
 ) -> Option<PluginList> {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     let mut list = PluginList {
         dirs: dirs
             .iter()
@@ -146,45 +149,9 @@ pub fn scan_dirs(
         } else {
             command.arg("--scan");
         }
-        let child = command
-            .arg(&bundle)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn();
-        let mut child = match child {
-            Ok(c) => c,
-            Err(e) => {
-                list.errors
-                    .push((name, format!("cannot start scanner: {e}")));
-                continue;
-            }
-        };
-        let outcome = read_scanner_output(&mut child, &cancelled);
-        if !matches!(outcome, Ok(Some(_))) {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if cancelled() {
+        command.arg(&bundle);
+        if !run_scanner(command, name, &mut list, &cancelled) {
             return None;
-        }
-        match outcome {
-            Err(e) => list.errors.push((name, format!("scanner output: {e}"))),
-            Ok(None) => list.errors.push((name, "timed out while loading".into())),
-            Ok(Some((s, stdout))) if !s.success() => {
-                let stdout = String::from_utf8_lossy(&stdout);
-                let why = stdout
-                    .trim()
-                    .strip_prefix("error: ")
-                    .unwrap_or("crashed while loading");
-                list.errors.push((name, format!("{why} ({s})")));
-            }
-            Ok(Some((_, stdout))) => match serde_json::from_slice::<Vec<PluginInfo>>(&stdout) {
-                Ok(v) => list.plugins.extend(v),
-                Err(e) => list
-                    .errors
-                    .push((name, format!("invalid scanner output: {e}"))),
-            },
         }
     }
     let scripts: std::collections::BTreeSet<_> =
@@ -198,6 +165,20 @@ pub fn scan_dirs(
             Err(e) => list.errors.push((script.display().to_string(), e)),
         }
     }
+    let mut seen_au = std::collections::HashSet::new();
+    for uid in au_components {
+        if cancelled() {
+            return None;
+        }
+        if !seen_au.insert(uid.as_str()) {
+            continue;
+        }
+        let mut command = Command::new(scanner);
+        command.args(["--scan-format", "au", uid]);
+        if !run_scanner(command, uid.clone(), &mut list, &cancelled) {
+            return None;
+        }
+    }
     list.plugins.sort_by(|a, b| {
         a.plugin
             .name
@@ -205,6 +186,55 @@ pub fn scan_dirs(
             .cmp(&b.plugin.name.to_lowercase())
     });
     (!cancelled()).then_some(list)
+}
+
+fn run_scanner(
+    mut command: std::process::Command,
+    name: String,
+    list: &mut PluginList,
+    cancelled: &impl Fn() -> bool,
+) -> bool {
+    use std::process::Stdio;
+    let child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            list.errors
+                .push((name, format!("cannot start scanner: {e}")));
+            return true;
+        }
+    };
+    let outcome = read_scanner_output(&mut child, cancelled);
+    if !matches!(outcome, Ok(Some(_))) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    if cancelled() {
+        return false;
+    }
+    match outcome {
+        Err(e) => list.errors.push((name, format!("scanner output: {e}"))),
+        Ok(None) => list.errors.push((name, "timed out while loading".into())),
+        Ok(Some((s, stdout))) if !s.success() => {
+            let stdout = String::from_utf8_lossy(&stdout);
+            let why = stdout
+                .trim()
+                .strip_prefix("error: ")
+                .unwrap_or("crashed while loading");
+            list.errors.push((name, format!("{why} ({s})")));
+        }
+        Ok(Some((_, stdout))) => match serde_json::from_slice::<Vec<PluginInfo>>(&stdout) {
+            Ok(v) => list.plugins.extend(v),
+            Err(e) => list
+                .errors
+                .push((name, format!("invalid scanner output: {e}"))),
+        },
+    }
+    true
 }
 
 fn read_scanner_output(
@@ -281,7 +311,7 @@ pub fn search_dirs(extra: &[String]) -> Vec<std::path::PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use std::process::{Command, Stdio};
+    use std::process::Command;
     use std::time::{Duration, Instant};
 
     #[test]
@@ -305,7 +335,8 @@ printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":
         .unwrap();
         std::fs::set_permissions(&scanner, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-        let list = super::scan_dirs(&[dir.path().to_path_buf()], &[], &scanner, || false).unwrap();
+        let list =
+            super::scan_dirs(&[dir.path().to_path_buf()], &[], &[], &scanner, || false).unwrap();
         let formats: Vec<_> = list
             .plugins
             .iter()
