@@ -424,13 +424,9 @@ fn browser(app: &mut App, ui: &mut Ui) -> Option<Action> {
                 RichText::new(if app.plugins.scanning {
                     "Looking for plugins..."
                 } else if cfg!(target_os = "macos") {
-                    "No plugins found. Install VST3 plugins (~/Library/Audio/Plug-Ins/VST3), CLAP plugins (~/Library/Audio/Plug-Ins/CLAP), or JSFX scripts (~/Library/Application Support/REAPER/Effects) and press Rescan."
+                    "No plugins found. Install Audio Unit plugins (~/Library/Audio/Plug-Ins/Components), VST3 plugins (~/Library/Audio/Plug-Ins/VST3), CLAP plugins (~/Library/Audio/Plug-Ins/CLAP), or JSFX scripts (~/Library/Application Support/REAPER/Effects) and press Rescan."
                 } else {
-                    if cfg!(target_os = "macos") {
-                        "No plugins found. Install Audio Unit, VST3, CLAP, or JSFX plugins and press Rescan."
-                    } else {
-                        "No plugins found. Install VST3 plugins (e.g. lsp-plugins-vst3), CLAP plugins (~/.clap), or JSFX scripts (~/.config/REAPER/Effects) and press Rescan."
-                    }
+                    "No plugins found. Install VST3 plugins (e.g. lsp-plugins-vst3), CLAP plugins (~/.clap), or JSFX scripts (~/.config/REAPER/Effects) and press Rescan."
                 })
                 .weak(),
             );
