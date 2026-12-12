@@ -94,6 +94,7 @@ impl Graph {
             line: 1,
             base: base_uri.to_owned(),
             prefixes: HashMap::new(),
+            blank_labels: HashMap::new(),
             graph: self,
             depth: 0,
         };
@@ -239,6 +240,11 @@ fn has_scheme(iri: &str) -> bool {
 }
 
 fn normalize_path(path: &str) -> String {
+    let trailing_slash = path == "."
+        || path == ".."
+        || path.ends_with('/')
+        || path.ends_with("/.")
+        || path.ends_with("/..");
     let mut parts: Vec<&str> = Vec::new();
     for seg in path.split('/') {
         match seg {
@@ -249,11 +255,15 @@ fn normalize_path(path: &str) -> String {
             s => parts.push(s),
         }
     }
-    if path.starts_with('/') {
+    let mut out = if path.starts_with('/') {
         format!("/{}", parts.join("/"))
     } else {
         parts.join("/")
+    };
+    if trailing_slash && !out.ends_with('/') {
+        out.push('/');
     }
+    out
 }
 
 struct Parser<'a> {
@@ -262,6 +272,7 @@ struct Parser<'a> {
     line: usize,
     base: String,
     prefixes: HashMap<String, String>,
+    blank_labels: HashMap<String, Term>,
     graph: &'a mut Graph,
     depth: usize,
 }
@@ -309,7 +320,7 @@ impl<'a> Parser<'a> {
         }
         self.src
             .get(self.pos + kw.len())
-            .is_none_or(|b| b.is_ascii_whitespace() || matches!(b, b'<' | b':'))
+            .is_none_or(|b| b.is_ascii_whitespace() || *b == b'<')
     }
 
     fn parse_document(&mut self) -> Result<(), String> {
@@ -425,6 +436,9 @@ impl<'a> Parser<'a> {
                 break;
             }
             self.skip_ws_and_comments();
+            if self.peek() != Some(b';') {
+                break;
+            }
             while self.peek() == Some(b';') {
                 self.bump();
                 self.skip_ws_and_comments();
@@ -661,7 +675,12 @@ impl<'a> Parser<'a> {
         if label.is_empty() {
             return Err(self.err("empty blank node label"));
         }
-        Ok(Term::Blank(format!("_:{label}")))
+        if let Some(existing) = self.blank_labels.get(label) {
+            return Ok(existing.clone());
+        }
+        let node = self.graph.fresh_blank();
+        self.blank_labels.insert(label.to_owned(), node.clone());
+        Ok(node)
     }
 
     fn read_string_literal(&mut self) -> Result<Term, String> {
@@ -735,8 +754,12 @@ impl<'a> Parser<'a> {
             if b.is_ascii_digit() {
                 self.bump();
             } else if b == b'.' && !has_dot && !has_exp {
-                // Only consume '.' if followed by a digit (otherwise it's statement terminator)
-                if self.src.get(self.pos + 1).is_some_and(u8::is_ascii_digit) {
+                // Only consume '.' if followed by a digit or exponent (otherwise it's statement terminator)
+                if self
+                    .src
+                    .get(self.pos + 1)
+                    .is_some_and(|n| n.is_ascii_digit() || matches!(n, b'e' | b'E'))
+                {
                     has_dot = true;
                     self.bump();
                 } else {
@@ -905,6 +928,117 @@ mod tests {
         assert_eq!(
             file_uri_to_path(&resolved).as_deref(),
             Some(Path::new("/tmp/my plugins/test.lv2/gain.dylib"))
+        );
+    }
+
+    #[test]
+    fn preserves_trailing_slash_on_resolved_iris() {
+        assert_eq!(
+            resolve_iri("https://example.org/effects/", "."),
+            "https://example.org/effects/"
+        );
+        assert_eq!(
+            resolve_iri("https://example.org/effects/", "sub/"),
+            "https://example.org/effects/sub/"
+        );
+        assert_eq!(
+            resolve_iri("https://example.org/effects/", "gain"),
+            "https://example.org/effects/gain"
+        );
+    }
+
+    #[test]
+    fn allows_prefix_and_base_as_prefix_names() {
+        let ttl = r#"
+@prefix base: <http://example.org/base/> .
+@prefix prefix: <http://example.org/prefix/> .
+
+base:gain prefix:name "ok" .
+"#;
+        let mut graph = Graph::default();
+        graph.parse_str(ttl, "file:///tmp/test.ttl").unwrap();
+        let subj = Term::Iri("http://example.org/base/gain".into());
+        assert_eq!(
+            graph
+                .object(&subj, "http://example.org/prefix/name")
+                .and_then(Term::as_str),
+            Some("ok")
+        );
+    }
+
+    #[test]
+    fn rejects_adjacent_predicate_object_pairs_without_semicolon() {
+        let ttl = r#"
+@prefix ex: <http://example.org/> .
+ex:a ex:p1 "v1" ex:p2 "v2" .
+"#;
+        let mut graph = Graph::default();
+        assert!(graph.parse_str(ttl, "file:///tmp/test.ttl").is_err());
+    }
+
+    #[test]
+    fn scopes_blank_node_labels_per_document_without_aliasing_anonymous_nodes() {
+        let mut graph = Graph::default();
+        let doc1 = r#"
+@prefix ex: <http://example.org/> .
+ex:a ex:port _:out ; ex:other [ ex:v 1 ] .
+_:out ex:v 2 .
+"#;
+        let doc2 = r#"
+@prefix ex: <http://example.org/> .
+ex:b ex:port _:out .
+"#;
+        graph.parse_str(doc1, "file:///tmp/doc1.ttl").unwrap();
+        graph.parse_str(doc2, "file:///tmp/doc2.ttl").unwrap();
+
+        let a_port = graph
+            .object(&Term::Iri("http://example.org/a".into()), "http://example.org/port")
+            .unwrap()
+            .clone();
+        let a_other = graph
+            .object(&Term::Iri("http://example.org/a".into()), "http://example.org/other")
+            .unwrap()
+            .clone();
+        let b_port = graph
+            .object(&Term::Iri("http://example.org/b".into()), "http://example.org/port")
+            .unwrap()
+            .clone();
+
+        assert_ne!(a_port, a_other);
+        assert_ne!(a_port, b_port);
+        assert_eq!(
+            graph.object(&a_port, "http://example.org/v").and_then(Term::as_i32),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn parses_double_with_exponent_immediately_after_decimal_point() {
+        let ttl = r#"
+@prefix ex: <http://example.org/> .
+ex:a ex:d1 1.e2 ; ex:d2 1.E-2 ; ex:i 1. .
+"#;
+        let mut graph = Graph::default();
+        assert!(graph.parse_str(ttl, "file:///tmp/test.ttl").is_err());
+
+        let valid = r#"
+@prefix ex: <http://example.org/> .
+ex:a ex:d1 1.e2 ; ex:d2 1.E-2 ; ex:i 1 .
+"#;
+        let mut graph = Graph::default();
+        graph.parse_str(valid, "file:///tmp/test.ttl").unwrap();
+        let subj = Term::Iri("http://example.org/a".into());
+        assert_eq!(
+            graph.object(&subj, "http://example.org/d1").and_then(Term::as_f32),
+            Some(100.0)
+        );
+        assert_eq!(
+            graph.object(&subj, "http://example.org/d2").and_then(Term::as_f32),
+            Some(0.01)
+        );
+        assert_eq!(
+            graph.object(&subj, "http://example.org/i").and_then(Term::as_i32),
+            Some(1)
         );
     }
 }
