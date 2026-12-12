@@ -17,7 +17,7 @@ use std::time::Duration;
 /// swapping the chain. A capture callback may carry a full 1024-frame block
 /// (21.3 ms at 48 kHz), so the previous 15 ms could swap before the fade ran.
 const FADE_OUT_WAIT: Duration = Duration::from_millis(25);
-pub(crate) const PLUGIN_CACHE_FILE: &str = "plugins-v2.json";
+pub(crate) const PLUGIN_CACHE_FILE: &str = "plugins-v3.json";
 
 pub struct Service {
     pub ctl: Controller,
@@ -90,6 +90,10 @@ impl Service {
     /// Periodic housekeeping: frees retired chains and writes pending changes.
     pub fn tick(&mut self) {
         self.ctl.collect_garbage();
+        otozane_plugins::clap::collect_retired();
+        for plugin in self.plugins.values() {
+            plugin.poll();
+        }
         let _ = self.flush();
     }
 
@@ -208,9 +212,10 @@ impl Service {
         let mut factory = |cfg: &EffectConfig| -> Result<External, String> {
             let plugin = cfg.plugin.as_ref().ok_or("plugin entry without a plugin")?;
             let state = cfg.state.as_deref().and_then(otozane_plugins::decode_state);
-            let inst = match otozane_plugins::instantiate(
+            let inst = match otozane_plugins::instantiate_with_params(
                 plugin,
                 state.as_deref(),
+                &cfg.params,
                 otozane_core::SAMPLE_RATE as f32,
                 channels,
                 otozane_core::engine::MAX_BLOCK,
@@ -480,14 +485,15 @@ impl Service {
         }
         let scan = self.scan.clone();
         let dirs = otozane_plugins::search_dirs(&self.settings.plugin_dirs);
+        let clap_dirs = otozane_plugins::clap::default_dirs();
         let cache = self.store.dir().join(PLUGIN_CACHE_FILE);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancelled = cancel.clone();
         let thread = std::thread::spawn(move || {
             let exe = std::env::current_exe().unwrap_or_else(|_| "otozaned".into());
-            if let Some(list) =
-                otozane_plugins::scan_dirs(&dirs, &exe, || cancelled.load(Ordering::Relaxed))
-            {
+            if let Some(list) = otozane_plugins::scan_dirs(&dirs, &clap_dirs, &exe, || {
+                cancelled.load(Ordering::Relaxed)
+            }) {
                 if let Ok(json) = serde_json::to_string_pretty(&list) {
                     let tmp = cache.with_extension("json.tmp");
                     if std::fs::write(&tmp, json).is_ok() {
@@ -509,6 +515,9 @@ impl Service {
             info.params = self.ctl.params(e.id).to_vec();
             info.values = self.ctl.values(e.id);
             if let Some(c) = self.plugins.get(&e.id) {
+                if let Some(error) = c.runtime_error() {
+                    info.error.get_or_insert_with(|| error.to_owned());
+                }
                 info.texts = info
                     .values
                     .iter()

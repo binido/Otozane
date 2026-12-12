@@ -227,6 +227,8 @@ library, `libweya_nc`, built from the pinned Hush sources by
 (`protocol::Request` / `protocol::Response`). Requests over 1 MiB are rejected.
 A second instance refuses to start: it takes an exclusive lock file beside the
 socket and also checks whether the socket answers.
+Connection threads read and write the socket. A bounded command queue sends
+requests to the service main thread, which owns plugin control and teardown.
 
 State is saved under `$XDG_CONFIG_HOME/otozane/`. Changes to the active
 profile are written within 100 ms. Unparseable `config.toml` is moved to
@@ -322,15 +324,25 @@ teardown).
   refreshed whenever the profile is saved.
 - **Latency** is read when the plugin is activated (capped at one second).
   Later `restartComponent` latency changes are not applied yet.
-- Controller calls (parameter text, state) come from service threads under
-  the service lock, not from one dedicated UI thread.
+- Controller calls (parameter text, state) run on the service main thread.
+
+CLAP effects use the `clap-sys` bindings. The scanner validates the native
+executable and probes audio layouts in a per-module `--scan-format clap`
+helper. The main thread initializes the plugin, restores saved state, selects
+a single mono or stereo input/output layout, applies saved parameters and
+reads latency after activation. It also delivers requested main-thread callbacks.
+The audio processor uses preallocated planar buffers and sends changed
+parameters as block-start events keyed by CLAP parameter ID. A mono plugin
+averages stereo input and duplicates its output. A stereo plugin in a mono
+chain receives two copies of the input, then its outputs are averaged.
+The main thread stops and destroys an instance after its audio lease is retired.
 
 JSFX scripts run through ysfx (`src/jsfx.rs`), built from `third_party/ysfx`
 by `build.rs` as a static library with graphics off.
 
 - **Scanning** walks `~/.config/REAPER/Effects` (on macOS
   `~/Library/Application Support/REAPER/Effects`) and the other plugin
-  directories (four levels deep, skipping `.vst3` bundles) for `*.jsfx` and
+  directories (four levels deep, skipping native plugin bundles) for `*.jsfx` and
   extensionless files with a `desc:` line. Scripts are only parsed (imports
   ignored), so this happens in the scanning thread, not in helper processes.
 - On load the script is compiled to native code, then `@init` runs, then the
