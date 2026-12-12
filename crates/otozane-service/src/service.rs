@@ -486,14 +486,17 @@ impl Service {
         let scan = self.scan.clone();
         let dirs = otozane_plugins::search_dirs(&self.settings.plugin_dirs);
         let clap_dirs = otozane_plugins::clap::default_dirs();
+        let au_components = otozane_plugins::au::enumerate_components();
         let cache = self.store.dir().join(PLUGIN_CACHE_FILE);
         let cancel = Arc::new(AtomicBool::new(false));
         let cancelled = cancel.clone();
         let thread = std::thread::spawn(move || {
             let exe = std::env::current_exe().unwrap_or_else(|_| "otozaned".into());
-            if let Some(list) = otozane_plugins::scan_dirs(&dirs, &clap_dirs, &exe, || {
-                cancelled.load(Ordering::Relaxed)
-            }) {
+            if let Some(list) =
+                otozane_plugins::scan_dirs(&dirs, &clap_dirs, &au_components, &exe, || {
+                    cancelled.load(Ordering::Relaxed)
+                })
+            {
                 if let Ok(json) = serde_json::to_string_pretty(&list) {
                     let tmp = cache.with_extension("json.tmp");
                     if std::fs::write(&tmp, json).is_ok() {

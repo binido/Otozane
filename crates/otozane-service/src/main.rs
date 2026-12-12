@@ -113,8 +113,11 @@ fn main() {
             "--scan-format" if std::env::args().nth(2).as_deref() == Some("clap") => {
                 scan_helper(3, otozane_plugins::clap::scan)
             }
+            "--scan-format" if std::env::args().nth(2).as_deref() == Some("au") => {
+                scan_target_helper(3, otozane_plugins::au::scan)
+            }
             _ => println!(
-                "Usage: otozaned [--version | --scan BUNDLE | --scan-format clap TARGET]\n\nRuns the Otozane audio service."
+                "Usage: otozaned [--version | --scan BUNDLE | --scan-format clap|au TARGET]\n\nRuns the Otozane audio service."
             ),
         }
         return;
@@ -135,6 +138,23 @@ fn scan_helper(
     match path
         .ok_or_else(|| "missing plugin path".into())
         .and_then(|path| scan(&path))
+    {
+        Ok(list) => println!("{}", serde_json::to_string(&list).unwrap_or_default()),
+        Err(error) => {
+            println!("error: {error}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn scan_target_helper(
+    target_index: usize,
+    scan: impl FnOnce(&str) -> Result<Vec<otozane_core::protocol::PluginInfo>, String>,
+) {
+    let target = std::env::args().nth(target_index);
+    match target
+        .ok_or_else(|| "missing plugin target".into())
+        .and_then(|target| scan(&target))
     {
         Ok(list) => println!("{}", serde_json::to_string(&list).unwrap_or_default()),
         Err(error) => {
