@@ -131,40 +131,55 @@ fn main() {
     }
 }
 
+fn write_scan_result(
+    result: Result<Vec<otozane_core::protocol::PluginInfo>, String>,
+    out: Option<std::fs::File>,
+) {
+    let mut writer: Box<dyn Write> = match out {
+        Some(file) => Box::new(file),
+        None => Box::new(std::io::stdout()),
+    };
+    match result {
+        Ok(list) => {
+            let _ = writeln!(
+                writer,
+                "{}",
+                serde_json::to_string(&list).unwrap_or_default()
+            );
+            let _ = writer.flush();
+        }
+        Err(error) => {
+            let _ = writeln!(writer, "error: {error}");
+            let _ = writer.flush();
+            std::process::exit(1);
+        }
+    }
+}
+
 fn scan_helper(
     path_index: usize,
     scan: impl FnOnce(&std::path::Path) -> Result<Vec<otozane_core::protocol::PluginInfo>, String>,
 ) {
+    let out = otozane_plugins::isolate_scanner_stdout();
     let path = std::env::args_os()
         .nth(path_index)
         .map(std::path::PathBuf::from);
-    match path
+    let result = path
         .ok_or_else(|| "missing plugin path".into())
-        .and_then(|path| scan(&path))
-    {
-        Ok(list) => println!("{}", serde_json::to_string(&list).unwrap_or_default()),
-        Err(error) => {
-            println!("error: {error}");
-            std::process::exit(1);
-        }
-    }
+        .and_then(|path| scan(&path));
+    write_scan_result(result, out);
 }
 
 fn scan_target_helper(
     target_index: usize,
     scan: impl FnOnce(&str) -> Result<Vec<otozane_core::protocol::PluginInfo>, String>,
 ) {
+    let out = otozane_plugins::isolate_scanner_stdout();
     let target = std::env::args().nth(target_index);
-    match target
+    let result = target
         .ok_or_else(|| "missing plugin target".into())
-        .and_then(|target| scan(&target))
-    {
-        Ok(list) => println!("{}", serde_json::to_string(&list).unwrap_or_default()),
-        Err(error) => {
-            println!("error: {error}");
-            std::process::exit(1);
-        }
-    }
+        .and_then(|target| scan(&target));
+    write_scan_result(result, out);
 }
 
 fn run() -> Result<(), Box<dyn std::error::Error>> {
