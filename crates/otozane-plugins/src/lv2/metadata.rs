@@ -25,6 +25,8 @@ pub const LV2_TOGGLED: &str = "http://lv2plug.in/ns/lv2core#toggled";
 pub const LV2_INTEGER: &str = "http://lv2plug.in/ns/lv2core#integer";
 pub const LV2_ENUMERATION: &str = "http://lv2plug.in/ns/lv2core#enumeration";
 pub const LV2_REPORTS_LATENCY: &str = "http://lv2plug.in/ns/lv2core#reportsLatency";
+pub const LV2_LATENCY: &str = "http://lv2plug.in/ns/lv2core#latency";
+pub const LV2_SAMPLE_RATE: &str = "http://lv2plug.in/ns/lv2core#sampleRate";
 pub const LV2_SCALE_POINT: &str = "http://lv2plug.in/ns/lv2core#scalePoint";
 pub const LV2_DESIGNATION: &str = "http://lv2plug.in/ns/lv2core#designation";
 pub const LV2_ENABLED: &str = "http://lv2plug.in/ns/lv2core#enabled";
@@ -108,7 +110,24 @@ pub struct ControlPortMeta {
     pub enumeration: bool,
     pub hidden: bool,
     pub bypass: bool,
+    pub sample_rate: bool,
     pub scale_points: Vec<(String, f32)>,
+}
+
+impl ControlPortMeta {
+    pub fn scaled(&self, sample_rate: f32) -> Self {
+        if !self.sample_rate {
+            return self.clone();
+        }
+        let mut out = self.clone();
+        out.min *= sample_rate;
+        out.max *= sample_rate;
+        out.default *= sample_rate;
+        for (_, val) in &mut out.scale_points {
+            *val *= sample_rate;
+        }
+        out
+    }
 }
 
 pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
@@ -257,9 +276,12 @@ fn parse_plugin(
     );
 
     let mut ports = Vec::new();
+    let mut seen_ports = HashSet::new();
     for port_term in graph.objects(&subject, LV2_PORT) {
         for item in graph.list_items(port_term) {
-            ports.push(parse_port(graph, item)?);
+            if seen_ports.insert(item) {
+                ports.push(parse_port(graph, item)?);
+            }
         }
     }
 
@@ -358,11 +380,12 @@ fn parse_port(graph: &Graph, port: &Term) -> Result<PortMeta, String> {
             port,
             LV2_PORT_PROPERTY,
             &Term::Iri(LV2_REPORTS_LATENCY.into()),
-        ) || graph.has_triple(
-            port,
-            LV2_DESIGNATION,
-            &Term::Iri(LV2_REPORTS_LATENCY.into()),
-        );
+        ) || graph.has_triple(port, LV2_DESIGNATION, &Term::Iri(LV2_LATENCY.into()))
+            || graph.has_triple(
+                port,
+                LV2_DESIGNATION,
+                &Term::Iri(LV2_REPORTS_LATENCY.into()),
+            );
         return Ok(PortMeta {
             index,
             symbol,
@@ -405,6 +428,7 @@ fn parse_port(graph: &Graph, port: &Term) -> Result<PortMeta, String> {
         let hidden = props.contains(&PPROPS_NOT_ON_GUI);
         let bypass = graph.has_triple(port, LV2_DESIGNATION, &Term::Iri(LV2_ENABLED.into()))
             || props.contains(&LV2_ENABLED);
+        let sample_rate = props.contains(&LV2_SAMPLE_RATE);
 
         let mut scale_points = Vec::new();
         for sp in graph.objects(port, LV2_SCALE_POINT) {
@@ -434,6 +458,7 @@ fn parse_port(graph: &Graph, port: &Term) -> Result<PortMeta, String> {
                 enumeration,
                 hidden,
                 bypass,
+                sample_rate,
                 scale_points,
             }),
         });
@@ -586,5 +611,97 @@ mod tests {
         assert_eq!(meta.latency_port, Some(3));
         assert_eq!(meta.ports.len(), 5);
         assert!(matches!(meta.ports[4].kind, PortKind::OptionalNull));
+    }
+
+    #[test]
+    fn deduplicates_repeated_port_terms_and_recognizes_latency_designation_and_sample_rate() {
+        let dir = write_bundle(
+            r#"
+@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<http://example.org/fx>
+    a lv2:Plugin ;
+    lv2:binary <test.so> ;
+    rdfs:seeAlso <fx.ttl> ;
+    lv2:port <http://example.org/fx#in> .
+"#,
+            Some((
+                "fx.ttl",
+                r#"
+@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
+@prefix rdf:  <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+
+<http://example.org/fx#in>
+    a lv2:AudioPort , lv2:InputPort ;
+    lv2:index 0 ;
+    lv2:symbol "in" .
+
+<http://example.org/fx>
+    lv2:port <http://example.org/fx#in> , [
+        a lv2:AudioPort , lv2:OutputPort ;
+        lv2:index 1 ;
+        lv2:symbol "out" ;
+    ] , [
+        a lv2:ControlPort , lv2:InputPort ;
+        lv2:index 2 ;
+        lv2:symbol "cutoff" ;
+        lv2:default 0.25 ;
+        lv2:minimum 0.0 ;
+        lv2:maximum 0.5 ;
+        lv2:portProperty lv2:sampleRate ;
+        lv2:scalePoint [
+            rdfs:label "Quarter" ;
+            rdf:value 0.25 ;
+        ] ;
+    ] , [
+        a lv2:ControlPort , lv2:OutputPort ;
+        lv2:index 3 ;
+        lv2:symbol "lat" ;
+        lv2:designation lv2:latency ;
+    ] .
+"#,
+            )),
+        );
+        let plugins = load_bundle(&dir.path().join("test.lv2")).unwrap();
+        assert_eq!(plugins.len(), 1);
+        let meta = &plugins[0];
+        assert_eq!(meta.ports.len(), 4);
+        assert_eq!(meta.latency_port, Some(3));
+        let PortKind::ControlInput(ctrl) = &meta.ports[2].kind else {
+            panic!("expected control input");
+        };
+        assert!(ctrl.sample_rate);
+        let scaled = ctrl.scaled(48_000.0);
+        assert_eq!(scaled.min, 0.0);
+        assert_eq!(scaled.max, 24_000.0);
+        assert_eq!(scaled.default, 12_000.0);
+        assert_eq!(scaled.scale_points[0].1, 12_000.0);
+    }
+
+    #[test]
+    fn rejects_distinct_port_nodes_with_duplicate_index() {
+        let dir = write_bundle(
+            r#"
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+
+<http://example.org/fx>
+    a lv2:Plugin ;
+    lv2:binary <test.so> ;
+    lv2:port [
+        a lv2:AudioPort , lv2:InputPort ;
+        lv2:index 0 ;
+        lv2:symbol "in1" ;
+    ] , [
+        a lv2:AudioPort , lv2:OutputPort ;
+        lv2:index 0 ;
+        lv2:symbol "out1" ;
+    ] .
+"#,
+            None,
+        );
+        let err = load_bundle(&dir.path().join("test.lv2")).unwrap_err();
+        assert!(err.contains("non-contiguous LV2 port index"), "{err}");
     }
 }
