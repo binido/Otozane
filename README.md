@@ -130,7 +130,7 @@ authenticity.
 
 | Install | Release asset | Manual update |
 | --- | --- | --- |
-| macOS app in Applications | `otozane-vX-macos-arm64.dmg` | Stop the audio service from Otozane, download the latest DMG from the release page, replace `Otozane.app`, reopen Otozane, and start the audio service so the new `otozaned` runs. If the virtual microphone driver changed, **Settings → Virtual microphone** offers a reinstall. |
+| macOS app in Applications | `otozane-vX-macos-arm64.dmg` | Stop the audio service (**Settings → Background → Audio service → Stop**), quit Otozane, download the latest DMG from the release page, replace `Otozane.app` in **Applications**, reopen Otozane, and start the audio service so the new `otozaned` runs. If the virtual microphone driver changed, **Settings → Virtual microphone** prompts to reinstall it. |
 | Debian/Ubuntu package | `otozane_X-1_<arch>.deb` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download the `.deb` from the release page, install with `sudo apt install ./otozane_X-1_<arch>.deb`, then start Otozane and start the audio service afterward. |
 | Fedora/openSUSE package | `otozane-X-1.<arch>.rpm` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download the `.rpm` from the release page, install with `sudo dnf install ./otozane-X-1.<arch>.rpm` or `sudo zypper install ./otozane-X-1.<arch>.rpm`, then start Otozane and start the audio service afterward. |
 | Tarball in a prefix, `~/.local` by default | `otozane-vX-linux-<arch>.tar.gz` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download and extract the `.tar.gz`, enter the extracted directory, run `./install.sh` (with `--prefix` if non-default), then start Otozane and start the audio service afterward. Failed `install.sh` swaps roll back to the previous version. |
@@ -204,25 +204,83 @@ Any distribution, from the unpacked tarball:
 
 macOS 26 or later, Apple Silicon.
 
+The macOS DMG (`otozane-v<version>-macos-arm64.dmg`) is signed ad-hoc and is not
+notarized. Apple Developer ID signing and notarization are deferred past 1.0,
+so Gatekeeper prompts on first launch and updates are manual through the
+[GitHub release page](https://github.com/binido/Otozane/releases/latest).
+
+#### First launch and permissions
+
 1. Download `otozane-v<version>-macos-arm64.dmg` from the
    [release page](https://github.com/binido/Otozane/releases/latest) and drag
-   **Otozane** into **Applications**.
-2. The app is not notarized. On first launch, right-click it in Finder and
-   choose **Open**, or allow it in **System Settings → Privacy & Security**.
-3. Allow microphone access when macOS asks.
+   **Otozane** into **Applications**. Run Otozane from **Applications** rather
+   than the mounted DMG or `Downloads` (macOS runs quarantined apps outside
+   **Applications** from a read-only temporary copy via App Translocation).
+2. On first launch, macOS Gatekeeper blocks the app because it is ad-hoc signed
+   and not notarized. Open **Otozane.app** from **Applications** once, dismiss
+   the Gatekeeper dialog, then open **System Settings → Privacy & Security**,
+   click **Open Anyway**, and confirm.
+3. Click **Start service** on the **Overview** page to start `otozaned`, then
+   allow microphone access when macOS asks. If you denied the prompt earlier,
+   enable Otozane in **System Settings → Privacy & Security → Microphone** and
+   restart the audio service.
 4. Click **Install** next to "Otozane Microphone is not installed" on the
-   Overview page and enter the administrator password. This copies the audio
-   driver to `/Library/Audio/Plug-Ins/HAL/Otozane.driver` and restarts the
-   system audio service, so all sound pauses for a moment.
+   **Overview** page (or **Install** in **Settings → Virtual microphone**) and
+   enter the administrator password. This installs the Core Audio HAL driver to
+   `/Library/Audio/Plug-Ins/HAL/Otozane.driver` and restarts `coreaudiod`, so
+   all system sound pauses for a moment.
 5. Select **Otozane Microphone** as the input device in the application you record with.
 
-**Settings → Virtual microphone** reinstalls the driver after an update or removes it.
+#### Virtual microphone driver reinstall and recovery
+
+**Settings → Virtual microphone** installs, reinstalls, or removes the
+`Otozane.driver` bundle. When an upgraded `Otozane.app` ships a different
+driver build, **Settings → Virtual microphone** shows
+`Installed from another release. Reinstall it to match Otozane` and offers
+**Reinstall**.
+
+Before asking for administrator privileges, Otozane validates the bundled
+driver's metadata, Apple Silicon executable, and code signature. During install
+or reinstall, the replacement is staged outside `/Library/Audio/Plug-Ins/HAL/`,
+assigned `root:wheel` ownership, and verified before swapping into place. If
+validation or staging fails, Otozane leaves the existing driver in place. If
+swapping or the `coreaudiod` restart fails, Otozane attempts to restore the
+previous driver automatically; if restoring the backup also fails,
+`Otozane.driver` may be absent from `/Library/Audio/Plug-Ins/HAL/`, and Otozane
+keeps the backup on disk and reports its path so you can either retry
+**Install** in **Settings → Virtual microphone** or move the reported backup
+back to `/Library/Audio/Plug-Ins/HAL/Otozane.driver` and run
+`sudo killall coreaudiod`. Failures appear both as a notification and inline in
+**Settings → Virtual microphone** (cancelling the password dialog reports
+`Cancelled` without keeping an error banner).
+
+#### Manual updates
+
+In-app installation is disabled in Otozane 1.0. When **Settings → Updates**
+reports a new version, use **Open release page** and upgrade manually:
+
+1. Stop the audio service from **Settings → Background → Audio service → Stop**,
+   then quit Otozane.
+2. Download the new `otozane-v<version>-macos-arm64.dmg` from the GitHub
+   release page. You can optionally check `SHA256SUMS` to verify download
+   transfer integrity (not cryptographic authenticity).
+3. Open the DMG and drag **Otozane** into **Applications**, replacing the
+   previous `Otozane.app`. Existing settings and profiles in
+   `~/Library/Application Support/Otozane/` are preserved.
+4. Reopen Otozane. Because the replacement bundle is ad-hoc signed, repeat the
+   **System Settings → Privacy & Security → Open Anyway** approval if Gatekeeper
+   prompts, and re-allow microphone access if prompted.
+5. Start the audio service (**Start service** on **Overview** if it does not
+   start automatically) so the updated `otozaned` runs.
+6. Check **Settings → Virtual microphone** and click **Reinstall** if it
+   reports that the installed driver is from another release.
 
 Differences from Linux:
 
-- Otozane Microphone is a driver, so it stays in the device list while the
-  service is stopped and outputs silence then. Only the Otozane service can
-  play into it, audio from other apps is dropped.
+- Otozane Microphone is a HAL driver, so it stays in the device list while the
+  service is stopped and outputs silence then. The driver checks the Core Audio
+  client bundle ID (`io.github.binido.otozane.service`) and drops writes from
+  other apps so system or application audio does not leak into the microphone.
 - **Automatic** skips virtual devices (BlackHole, Otozane Microphone and the
   like), even when one is the system default input.
 - Devices running at other rates (Bluetooth headsets at 16 kHz, outputs at
