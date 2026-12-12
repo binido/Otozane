@@ -1,6 +1,7 @@
 //! Third-party plugin hosting. Plugins run in the process that loads them;
 //! there is no crash isolation for instances in the chain.
 
+pub mod clap;
 pub mod jsfx;
 pub mod vst3;
 
@@ -14,12 +15,18 @@ use otozane_core::protocol::{PluginInfo, PluginList};
 const SCAN_OUTPUT_LIMIT: usize = 1 << 20;
 
 /// Non-real-time access to a loaded plugin instance.
-pub trait PluginControl: Send {
+pub trait PluginControl {
     /// Display text for a normalized parameter value.
     fn value_text(&self, index: usize, value: f32) -> String;
     /// Mirrors a parameter change to the plugin's controller.
     fn set_value(&self, index: usize, value: f32);
     fn save_state(&self) -> Result<Vec<u8>, String>;
+    /// Deliver pending callbacks on the plugin's control thread.
+    fn poll(&self) {}
+    /// A runtime error reported by the audio processor.
+    fn runtime_error(&self) -> Option<&'static str> {
+        None
+    }
     /// The plugin asked the host to restart it (e.g. its latency changed).
     fn needs_restart(&self) -> bool;
 }
@@ -39,9 +46,30 @@ pub fn instantiate(
     channels: usize,
     max_block: usize,
 ) -> Result<Instance, String> {
+    instantiate_with_params(
+        plugin,
+        state,
+        &std::collections::BTreeMap::new(),
+        sample_rate,
+        channels,
+        max_block,
+    )
+}
+
+pub fn instantiate_with_params(
+    plugin: &PluginRef,
+    state: Option<&[u8]>,
+    params: &std::collections::BTreeMap<String, f32>,
+    sample_rate: f32,
+    channels: usize,
+    max_block: usize,
+) -> Result<Instance, String> {
     match plugin.format {
         PluginFormat::Vst3 => vst3::instantiate(plugin, state, sample_rate, channels, max_block),
         PluginFormat::Jsfx => jsfx::instantiate(plugin, state, sample_rate, channels, max_block),
+        PluginFormat::Clap => {
+            clap::instantiate(plugin, state, params, sample_rate, channels, max_block)
+        }
     }
 }
 
@@ -68,34 +96,57 @@ pub fn scan_bundle(path: &std::path::Path) -> Result<Vec<PluginInfo>, String> {
         .collect())
 }
 
-/// Scans every VST3 bundle in `dirs`, each in its own `scanner --scan PATH`
-/// process, so a plugin that crashes or hangs while loading only fails its
-/// own entry. JSFX scripts are only parsed, so they are read in this process.
+/// Scans the supplied roots, plus CLAP-only roots for CLAP candidates.
+/// A separate helper runs for each native candidate. JSFX metadata is read
+/// in this process without loading the script.
 pub fn scan_dirs(
     dirs: &[std::path::PathBuf],
+    clap_dirs: &[std::path::PathBuf],
     scanner: &std::path::Path,
     cancelled: impl Fn() -> bool,
 ) -> Option<PluginList> {
     use std::process::{Command, Stdio};
     let mut list = PluginList {
-        dirs: dirs.iter().map(|d| d.display().to_string()).collect(),
+        dirs: dirs
+            .iter()
+            .chain(clap_dirs)
+            .map(|dir| dir.display().to_string())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect(),
         ..Default::default()
     };
-    let mut seen_bundles = std::collections::HashSet::new();
-    let bundles: Vec<_> = dirs
+    let mut bundles: Vec<_> = dirs
         .iter()
-        .flat_map(|d| vst3::find_bundles(d))
-        .collect::<std::collections::BTreeSet<_>>()
-        .into_iter()
-        .filter(|p| seen_bundles.insert(std::fs::canonicalize(p).unwrap_or_else(|_| p.clone())))
+        .flat_map(|dir| {
+            vst3::find_bundles(dir)
+                .into_iter()
+                .map(|path| (path, PluginFormat::Vst3))
+        })
+        .chain(dirs.iter().chain(clap_dirs).flat_map(|dir| {
+            clap::find_bundles(dir)
+                .into_iter()
+                .map(|path| (path, PluginFormat::Clap))
+        }))
         .collect();
-    for bundle in bundles {
+    bundles.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+    let mut seen_bundles = std::collections::HashSet::new();
+    for (bundle, format) in bundles {
         if cancelled() {
             return None;
         }
+        let resolved = std::fs::canonicalize(&bundle).unwrap_or_else(|_| bundle.clone());
+        if !seen_bundles.insert((format, resolved)) {
+            continue;
+        }
         let name = bundle.display().to_string();
-        let child = Command::new(scanner)
-            .arg("--scan")
+        let mut command = Command::new(scanner);
+        if format == PluginFormat::Clap {
+            command.args(["--scan-format", "clap"]);
+        } else {
+            command.arg("--scan");
+        }
+        let child = command
             .arg(&bundle)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -232,6 +283,37 @@ pub fn search_dirs(extra: &[String]) -> Vec<std::path::PathBuf> {
 mod tests {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn native_bundle_aliases_are_deduplicated_within_each_format() {
+        use otozane_core::config::PluginFormat;
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("B.clap");
+        std::fs::write(&bundle, []).unwrap();
+        symlink(&bundle, dir.path().join("A.vst3")).unwrap();
+        symlink(&bundle, dir.path().join("C.clap")).unwrap();
+        let scanner = dir.path().join("scan.sh");
+        std::fs::write(
+            &scanner,
+            r#"#!/bin/sh
+if [ "$1" = "--scan-format" ]; then format=clap; else format=vst3; fi
+printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":"otozane-test-alias"},"category":"Fx"}]\n' "$format"
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&scanner, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+        let list = super::scan_dirs(&[dir.path().to_path_buf()], &[], &scanner, || false).unwrap();
+        let formats: Vec<_> = list
+            .plugins
+            .iter()
+            .filter(|entry| entry.plugin.uid == "otozane-test-alias")
+            .map(|entry| entry.plugin.format)
+            .collect();
+        assert_eq!(formats, [PluginFormat::Vst3, PluginFormat::Clap]);
+    }
 
     #[test]
     fn scanner_finishes_while_descendant_keeps_stdout_open() {

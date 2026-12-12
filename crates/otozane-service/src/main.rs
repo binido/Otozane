@@ -17,8 +17,9 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::Ordering;
+use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Requests larger than this are rejected (a full chain is a few KiB).
 const MAX_LINE: u64 = 1 << 20;
@@ -30,9 +31,63 @@ enum State {
     Exiting,
 }
 
-struct Session {
-    state: Mutex<State>,
-    changed: Condvar,
+struct Command {
+    request: Request,
+    reply: mpsc::Sender<Response>,
+    written: Receiver<()>,
+}
+
+/// The service can close admission without discarding buffered requests.
+struct CommandSender {
+    sender: Mutex<Option<SyncSender<Command>>>,
+    space: Condvar,
+}
+
+impl CommandSender {
+    fn send(&self, mut command: Command) -> bool {
+        let mut sender = self.sender.lock().unwrap();
+        while let Some(open) = sender.as_ref() {
+            match open.try_send(command) {
+                Ok(()) => return true,
+                Err(TrySendError::Disconnected(_)) => return false,
+                Err(TrySendError::Full(pending)) => {
+                    command = pending;
+                    sender = self.space.wait(sender).unwrap();
+                }
+            }
+        }
+        false
+    }
+
+    fn notify_space(&self) {
+        let _sender = self.sender.lock().unwrap();
+        self.space.notify_one();
+    }
+
+    fn close(&self) {
+        self.sender.lock().unwrap().take();
+        self.space.notify_all();
+    }
+}
+
+fn finish_commands(
+    sender: &CommandSender,
+    commands: &Receiver<Command>,
+    final_reply: Option<Receiver<()>>,
+) {
+    sender.close();
+    let mut replies: Vec<_> = final_reply.into_iter().collect();
+    for command in commands.try_iter() {
+        let _ = command.reply.send(Response::Stopped);
+        replies.push(command.written);
+    }
+
+    // Only connection threads write to sockets. Every outstanding reply
+    // shares one deadline so a slow client cannot delay service shutdown.
+    let deadline = Instant::now() + Duration::from_millis(250);
+    for reply in replies {
+        let _ = reply.recv_timeout(deadline.saturating_duration_since(Instant::now()));
+    }
 }
 
 impl State {
@@ -53,22 +108,13 @@ fn main() {
     if let Some(arg) = std::env::args().nth(1) {
         match arg.as_str() {
             "--version" => println!("otozaned {}", env!("CARGO_PKG_VERSION")),
-            // Plugin scan helper, started by the service once per bundle.
-            "--scan" => {
-                let path = std::env::args_os()
-                    .nth(2)
-                    .map(std::path::PathBuf::from)
-                    .unwrap_or_default();
-                match otozane_plugins::scan_bundle(&path) {
-                    Ok(list) => println!("{}", serde_json::to_string(&list).unwrap_or_default()),
-                    Err(e) => {
-                        println!("error: {e}");
-                        std::process::exit(1);
-                    }
-                }
+            // The helper has one target and its own process-wide main thread.
+            "--scan" => scan_helper(2, otozane_plugins::scan_bundle),
+            "--scan-format" if std::env::args().nth(2).as_deref() == Some("clap") => {
+                scan_helper(3, otozane_plugins::clap::scan)
             }
             _ => println!(
-                "Usage: otozaned [--version | --scan BUNDLE]\n\nRuns the Otozane audio service."
+                "Usage: otozaned [--version | --scan BUNDLE | --scan-format clap TARGET]\n\nRuns the Otozane audio service."
             ),
         }
         return;
@@ -76,6 +122,25 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("otozaned: {e}");
         std::process::exit(1);
+    }
+}
+
+fn scan_helper(
+    path_index: usize,
+    scan: impl FnOnce(&std::path::Path) -> Result<Vec<otozane_core::protocol::PluginInfo>, String>,
+) {
+    let path = std::env::args_os()
+        .nth(path_index)
+        .map(std::path::PathBuf::from);
+    match path
+        .ok_or_else(|| "missing plugin path".into())
+        .and_then(|path| scan(&path))
+    {
+        Ok(list) => println!("{}", serde_json::to_string(&list).unwrap_or_default()),
+        Err(error) => {
+            println!("error: {error}");
+            std::process::exit(1);
+        }
     }
 }
 
@@ -96,43 +161,66 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
     #[cfg(target_os = "linux")]
     backend::start_virtual_microphone();
 
-    let session = Arc::new(Session {
-        state: Mutex::new(State::Active(Box::new(start_processing()?))),
-        changed: Condvar::new(),
+    let mut state = State::Active(Box::new(start_processing()?));
+    let (sender, commands) = mpsc::sync_channel(64);
+    let sender = Arc::new(CommandSender {
+        sender: Mutex::new(Some(sender)),
+        space: Condvar::new(),
     });
+    let listener_sender = sender.clone();
     eprintln!(
         "otozaned {} listening on {}",
         env!("CARGO_PKG_VERSION"),
         path.display()
     );
-
-    let accept_session = session.clone();
     std::thread::spawn(move || {
         for conn in listener.incoming().flatten() {
-            let session = accept_session.clone();
+            let sender = listener_sender.clone();
             std::thread::spawn(move || {
-                if let Err(e) = serve(conn, &session) {
+                if let Err(e) = serve(conn, &sender) {
                     eprintln!("client error: {e}");
                 }
             });
         }
     });
 
+    // Keep service commands, plugin callbacks and resource reclamation on the
+    // main thread. Socket reads and writes stay on the connection threads.
     #[cfg(target_os = "linux")]
-    let mut checked = std::time::Instant::now();
-    let mut state = session.state.lock().unwrap();
-    while let Some(wait) = state.tick() {
-        #[cfg(target_os = "linux")]
-        if checked.elapsed() >= Duration::from_secs(1) {
-            // The microphone follows this process when a package removes its binary.
-            if !executable.exists() {
-                *state = State::Exiting;
-                break;
+    let mut checked = Instant::now();
+    let mut next_tick = Instant::now();
+    let final_reply = loop {
+        if Instant::now() >= next_tick {
+            let Some(wait) = state.tick() else { break None };
+            next_tick = Instant::now() + wait;
+            #[cfg(target_os = "linux")]
+            if checked.elapsed() >= Duration::from_secs(1) {
+                // A package can remove the executable while the service is running.
+                if !executable.exists() {
+                    break None;
+                }
+                checked = Instant::now();
             }
-            checked = std::time::Instant::now();
         }
-        state = session.changed.wait_timeout(state, wait).unwrap().0;
-    }
+        let command =
+            match commands.recv_timeout(next_tick.saturating_duration_since(Instant::now())) {
+                Ok(command) => command,
+                Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(mpsc::RecvTimeoutError::Disconnected) => break None,
+            };
+        sender.notify_space();
+        if matches!(command.request, Request::Start | Request::Shutdown) {
+            next_tick = Instant::now();
+        }
+        let response = state.handle(command.request);
+        let _ = command.reply.send(response);
+        if matches!(state, State::Exiting) {
+            break Some(command.written);
+        }
+    };
+    finish_commands(&sender, &commands, final_reply);
+    drop(state);
+    otozane_plugins::clap::collect_retired();
     let _ = std::fs::remove_file(&path);
     Ok(())
 }
@@ -219,35 +307,30 @@ fn start_processing() -> Result<Service, Box<dyn std::error::Error>> {
     Ok(svc)
 }
 
-impl Session {
-    fn handle(&self, req: Request, writer: &mut UnixStream) -> std::io::Result<()> {
-        let mut state = self.state.lock().unwrap();
-        let response = match &mut *state {
-            State::Active(svc) => {
+impl State {
+    fn handle(&mut self, req: Request) -> Response {
+        match self {
+            Self::Active(svc) => {
                 let shutdown = req == Request::Shutdown;
                 let response = svc.handle(req);
                 if shutdown {
                     #[cfg(target_os = "linux")]
                     let next = if svc.settings.stop_on_close {
-                        State::Holding
+                        Self::Holding
                     } else {
-                        State::Exiting
+                        Self::Exiting
                     };
                     #[cfg(target_os = "macos")]
-                    let next = State::Exiting;
-                    *state = next;
-                    // Send the reply before the main thread can exit.
-                    let result = write_response(writer, &response);
-                    self.changed.notify_one();
-                    return result;
+                    let next = Self::Exiting;
+                    *self = next;
+                    otozane_plugins::clap::collect_retired();
                 }
                 response
             }
             #[cfg(target_os = "linux")]
-            State::Holding if req == Request::Start => match start_processing() {
+            Self::Holding if req == Request::Start => match start_processing() {
                 Ok(svc) => {
-                    *state = State::Active(Box::new(svc));
-                    self.changed.notify_one();
+                    *self = Self::Active(Box::new(svc));
                     Response::Ok
                 }
                 Err(e) => Response::Error {
@@ -255,15 +338,13 @@ impl Session {
                 },
             },
             #[cfg(target_os = "linux")]
-            State::Holding => Response::Stopped,
-            State::Exiting => Response::Stopped,
-        };
-        drop(state);
-        write_response(writer, &response)
+            Self::Holding => Response::Stopped,
+            Self::Exiting => Response::Stopped,
+        }
     }
 }
 
-fn serve(conn: UnixStream, session: &Session) -> std::io::Result<()> {
+fn serve(conn: UnixStream, sender: &CommandSender) -> std::io::Result<()> {
     let mut writer = conn.try_clone()?;
     let mut reader = BufReader::new(conn);
     loop {
@@ -276,7 +357,22 @@ fn serve(conn: UnixStream, session: &Session) -> std::io::Result<()> {
             return Err(std::io::Error::other("request too long"));
         }
         match serde_json::from_str::<Request>(&line) {
-            Ok(req) => session.handle(req, &mut writer)?,
+            Ok(request) => {
+                let (reply, response) = mpsc::channel();
+                let (written, acknowledgment) = mpsc::channel();
+                let response = if sender.send(Command {
+                    request,
+                    reply,
+                    written: acknowledgment,
+                }) {
+                    response.recv().unwrap_or(Response::Stopped)
+                } else {
+                    Response::Stopped
+                };
+                let result = write_response(&mut writer, &response);
+                let _ = written.send(());
+                result?;
+            }
             Err(e) => write_response(
                 &mut writer,
                 &Response::Error {
@@ -296,6 +392,46 @@ fn write_response(writer: &mut UnixStream, response: &Response) -> std::io::Resu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn queued_status_receives_stopped_when_service_exits() {
+        let (sender, commands) = mpsc::sync_channel(1);
+        let sender = Arc::new(CommandSender {
+            sender: Mutex::new(Some(sender)),
+            space: Condvar::new(),
+        });
+        let (mut client, connection) = UnixStream::pair().unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        let connection_sender = sender.clone();
+        let server = std::thread::spawn(move || serve(connection, &connection_sender));
+        client.write_all(b"{\"cmd\":\"status\"}\n").unwrap();
+
+        // Observe the request from the socket, then queue it behind shutdown.
+        let queued = commands.recv_timeout(Duration::from_secs(2)).unwrap();
+        assert_eq!(queued.request, Request::Status);
+        assert!(sender.send(queued));
+        finish_commands(&sender, &commands, None);
+
+        let mut reader = BufReader::new(client);
+        let mut reply = String::new();
+        reader.read_line(&mut reply).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Response>(&reply).unwrap(),
+            Response::Stopped
+        );
+
+        let (reply, _) = mpsc::channel();
+        let (_, written) = mpsc::channel();
+        assert!(!sender.send(Command {
+            request: Request::Status,
+            reply,
+            written
+        }));
+        drop(reader);
+        server.join().unwrap().unwrap();
+    }
 
     #[test]
     fn a_second_instance_cannot_take_the_lock() {

@@ -128,7 +128,7 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                 }
                 ui.separator();
                 if ui
-                    .button(icon_text(icons::PUZZLE, "VST3 / JSFX plugin..."))
+                    .button(icon_text(icons::PUZZLE, "VST3 / CLAP / JSFX plugin..."))
                     .clicked()
                 {
                     app.browser.get_or_insert_with(String::new);
@@ -424,9 +424,9 @@ fn browser(app: &mut App, ui: &mut Ui) -> Option<Action> {
                 RichText::new(if app.plugins.scanning {
                     "Looking for plugins..."
                 } else if cfg!(target_os = "macos") {
-                    "No plugins found. Install VST3 plugins (~/Library/Audio/Plug-Ins/VST3) or JSFX scripts (~/Library/Application Support/REAPER/Effects) and press Rescan."
+                    "No plugins found. Install VST3 plugins (~/Library/Audio/Plug-Ins/VST3), CLAP plugins (~/Library/Audio/Plug-Ins/CLAP), or JSFX scripts (~/Library/Application Support/REAPER/Effects) and press Rescan."
                 } else {
-                    "No plugins found. Install VST3 plugins (e.g. lsp-plugins-vst3) or JSFX scripts (~/.config/REAPER/Effects) and press Rescan."
+                    "No plugins found. Install VST3 plugins (e.g. lsp-plugins-vst3), CLAP plugins (~/.clap), or JSFX scripts (~/.config/REAPER/Effects) and press Rescan."
                 })
                 .weak(),
             );
