@@ -20,10 +20,12 @@ import argparse
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from typing import Any
 
 TAG_RE = re.compile(r"^v([0-9]+\.[0-9]+\.[0-9]+)$")
@@ -33,6 +35,8 @@ PLACEHOLDER_RE = re.compile(r"@[A-Z0-9_]+@")
 CHECKSUMS_ASSET = "SHA256SUMS"
 PKGBUILD_ASSET = "PKGBUILD"
 READ_CHUNK_BYTES = 65536
+DRAFT_RELOAD_ATTEMPTS = 6
+DRAFT_RELOAD_BASE_DELAY_SECS = 1.0
 
 
 class ReleaseError(RuntimeError):
@@ -478,6 +482,20 @@ def ensure_still_draft(client: GhClient, tag: str, draft_id: int, action: str) -
     return current
 
 
+def wait_for_created_draft(client: GhClient, tag: str) -> dict[str, Any]:
+    """Retry reloading a newly created draft to absorb GitHub API list lag."""
+    base_delay = float(os.environ.get("OTOZANE_DRAFT_RELOAD_DELAY_SECONDS", DRAFT_RELOAD_BASE_DELAY_SECS))
+    for attempt in range(DRAFT_RELOAD_ATTEMPTS):
+        release = client.find_release_for_tag(tag)
+        if release is not None:
+            if not release.get("draft", False):
+                raise ReleaseError(f"Created draft release {tag}, but could not reload it as a draft")
+            return release
+        if attempt + 1 < DRAFT_RELOAD_ATTEMPTS and base_delay > 0:
+            time.sleep(base_delay * (attempt + 1))
+    raise ReleaseError(f"Created draft release {tag}, but could not reload it as a draft")
+
+
 def publish_release(
     client: GhClient,
     tag: str,
@@ -512,9 +530,7 @@ def publish_release(
             return
         print(f"Creating draft release {tag}...")
         client.create_draft_release(tag, notes_file)
-        release = client.find_release_for_tag(tag)
-        if release is None or not release.get("draft", False):
-            raise ReleaseError(f"Created draft release {tag}, but could not reload it as a draft")
+        release = wait_for_created_draft(client, tag)
     else:
         print(f"Reusing existing draft release {tag} (id={release.get('id')}).")
         remote_body = (release.get("body") or "").replace("\r\n", "\n").strip()
