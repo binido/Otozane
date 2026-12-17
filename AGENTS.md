@@ -44,13 +44,22 @@ Run these commands from the repository root after setup.
 | --- | --- |
 | Build debug binaries | `cargo build --locked` |
 | Format check | `cargo fmt --all -- --check` |
-| Lint | `cargo clippy --locked --workspace --all-targets` |
+| Lint | `cargo clippy --locked --workspace --all-targets -- -D warnings` |
 | Focused DSP test | `cargo test --locked -p otozane-core applies_gain_and_ramps` |
 | Workspace tests | `cargo test --locked --workspace` |
 | Linux audio smoke test | `scripts/e2e.sh` |
 | macOS audio smoke test | `scripts/e2e-macos.sh` |
 
 Keep unit tests next to the implementation in `#[cfg(test)]` modules. Plugin integration tests and fixtures live in `crates/otozane-plugins/tests/`.
+
+Run `cargo check --locked -p <crate>` after each batch of Rust edits and run
+the workspace formatting and lint checks before handing off. The pinned
+toolchain treats lint warnings as errors during local Cargo checks and builds
+via `.cargo/config.toml`. Fix the cause of new warnings, including deprecated
+APIs and inconsistent lifetime syntax. For changes to the Hush
+pin, patch, or build script, run `scripts/build-hush.sh` with a disposable
+output directory. The script applies the tracked patch and rejects Rust lint
+warnings in the separate Hush build.
 
 ## Project skills
 
