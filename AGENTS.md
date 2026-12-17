@@ -61,6 +61,10 @@ pin, patch, or build script, run `scripts/build-hush.sh` with a disposable
 output directory. The script applies the tracked patch and rejects Rust lint
 warnings in the separate Hush build.
 
+Enable the local Git checks with `pre-commit install --allow-missing-config`
+after installing pre-commit. The hook checks staged Rust changes with rustfmt
+and strict Clippy and validates the Hush build script's Bash syntax when it changes.
+
 ## Project skills
 
 - For changes to DSP, routing, profiles, or plugin behavior, read [Verify Otozane audio](.agents/skills/verify-otozane-audio/SKILL.md) before choosing checks.
