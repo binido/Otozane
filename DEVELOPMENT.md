@@ -24,6 +24,21 @@ cargo build
 cargo test --workspace
 ```
 
+### Git pre-commit checks
+
+Install [pre-commit](https://pre-commit.com/#install) and enable it once per clone
+after setting up the Rust build dependencies above.
+
+```bash
+pre-commit install --allow-missing-config
+pre-commit run --all-files
+```
+
+The hook checks formatting and runs workspace Clippy with warnings denied when
+you stage Rust sources or Cargo configuration. It checks the Hush build
+script's Bash syntax when you stage changes to the script. GitHub Actions
+runs the full Hush build and test suites.
+
 ## Running against a separate configuration
 
 Use a throwaway config directory so development never touches your real profiles:
