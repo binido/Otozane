@@ -22,9 +22,11 @@ git -C "$work/src" fetch -q --depth 1 "$HUSH_REPO" "$HUSH_COMMIT"
 git -C "$work/src" checkout -q FETCH_HEAD
 src="$work/src"
 echo "$MODEL_SHA256  $src/deployment/models/$MODEL" | shasum -a 256 -c --quiet -
+git -C "$src" apply "$root/scripts/patches/hush-rust-lints.patch"
 
 crate="$src/native/weya_nc_build/weya_nc"
-CARGO_TARGET_DIR="$work/target" cargo build --release --locked --manifest-path "$crate/Cargo.toml"
+CARGO_BUILD_WARNINGS=deny CARGO_TARGET_DIR="$work/target" \
+  cargo build --release --locked --manifest-path "$crate/Cargo.toml"
 
 lib=libweya_nc.so
 [[ "$(uname)" == Darwin ]] && lib=libweya_nc.dylib
