@@ -1,4 +1,4 @@
-# ysfx source-budget patch
+# ysfx patches
 
 `ysfx-source-budget.patch` applies to the ysfx commit pinned by
 `scripts/fetch-ysfx.sh`. It bounds the source text one load reads:
@@ -15,6 +15,9 @@ read, not only to the size reported by `stat`, so a source that lies about its
 size still cannot retain more than the cap. Symlinks to regular files are
 followed, and import resolution and dedup behavior are unchanged.
 
-`scripts/fetch-ysfx.sh` and `crates/otozane-plugins/build.rs` apply the patch
-idempotently. `third_party/` is ignored, so the patch file is the only tracked
-copy; do not edit the fetched tree without updating this file.
+`ysfx-unused-parser-counter.patch` removes an unread error counter from the
+pinned WDL parser. The parser still reports syntax errors through its existing
+error handler.
+
+`scripts/fetch-ysfx.sh` and `crates/otozane-plugins/build.rs` apply both patches
+idempotently. Keep changes to the fetched tree in the tracked patches.

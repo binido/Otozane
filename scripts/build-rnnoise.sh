@@ -23,10 +23,12 @@ else
 fi
 tar -C "$work" -xzf "$work/rnnoise.tar.gz"
 cd "$work/rnnoise-$VERSION"
+git apply "$root/scripts/patches/rnnoise-c-prototypes.patch"
 # The 0.2 tarball misses os_support.h, which the NEON code includes.
 printf '#include "common.h"\n#define OPUS_CLEAR(dst, n) RNN_CLEAR(dst, n)\n' > src/os_support.h
-./configure --disable-shared --enable-static --with-pic --disable-examples --disable-doc "$@"
-make -j"$(getconf _NPROCESSORS_ONLN)"
+# Skip libtool's obsolete macOS single-module probe for this static build.
+LT_MULTI_MODULE=1 ./configure --disable-shared --enable-static --with-pic --disable-examples --disable-doc "$@"
+make -j"$(getconf _NPROCESSORS_ONLN)" librnnoise.la
 cp .libs/librnnoise.a "$out/"
 cp COPYING "$out/RNNoise-COPYING"
 echo "Wrote $out"
