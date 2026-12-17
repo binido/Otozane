@@ -3,6 +3,21 @@
 Every release has a section here. The release workflow publishes the section
 for the tagged version as the GitHub release notes and fails if it is missing.
 
+## 0.7.1 - 2026-12-17
+
+### New
+
+- Apple Silicon macOS now supports native Audio Unit effects.
+- Linux and macOS now support native LV2 effects.
+
+### Fixed
+
+- **macOS microphone capture.** Converting an audio interface's input to
+  48 kHz preserves high frequencies and reduces unwanted tones. The change
+  improves capture from interfaces running at 44.1 kHz.
+
+**Full diff**: https://github.com/binido/Otozane/compare/v0.7.0...v0.7.1
+
 ## 0.7.0 - 2026-12-12
 
 ### New
