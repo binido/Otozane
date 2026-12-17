@@ -88,9 +88,12 @@ crate compiles to nothing on the other OS.
   dropped and recreated when the device is back. Transport type (virtual,
   aggregate) is read from Core Audio directly, "Automatic" skips those.
 - **Capture** opens the device at its default rate and channel count, takes the
-  first two channels (duplicates a mono input) and resamples to 48 kHz with a
-  linear interpolator in steps of 1024 input frames. The engine selects the
-  left channel for a mono chain. Switching the chain format keeps the stream open.
+  first two channels (duplicates a mono input), and converts to 48 kHz in steps
+  of up to 1024 input frames. The windowed-sinc filter suppresses spectral images
+  and aliasing. Its coefficients are prepared before the stream starts, and its
+  history is retained across callbacks. At 48 kHz the input passes through
+  directly. The engine selects the left channel for a mono chain. Switching
+  the chain format keeps the stream open.
 - **Virtual microphone playback** waits for one playback buffer plus one capture
   buffer before starting or recovering. It targets a queue of one capture buffer
   after playback (about 12 ms for 512 input frames at 44.1 kHz). The queue fill

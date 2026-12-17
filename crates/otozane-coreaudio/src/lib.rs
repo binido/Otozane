@@ -8,6 +8,7 @@
 
 #![cfg(target_os = "macos")]
 
+use capture::CaptureResampler;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 pub use otozane_core::backend::{CaptureState, Counters, Device, Status};
 use otozane_core::backend::{STEREO, auto_input, push_stereo};
@@ -19,6 +20,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+mod capture;
 mod playback;
 
 const RATE: u32 = otozane_core::SAMPLE_RATE;
@@ -415,7 +417,7 @@ fn create_capture(device: &cpal::Device, shared: &Shared) -> Result<Running, Str
         .map_err(|e| e.to_string())?
         .config();
     let in_ch = config.channels as usize;
-    let mut resampler = Resampler::new(config.sample_rate, RATE);
+    let mut resampler = CaptureResampler::new(config.sample_rate, RATE);
     let (rt, counters, monitor_on) = (
         shared.rt.clone(),
         shared.counters.clone(),
@@ -566,9 +568,7 @@ fn create_monitor(device: &cpal::Device, shared: &Shared) -> Result<Running, Str
     play(stream, uid(device).unwrap_or_default(), failed)
 }
 
-/// Streaming linear-interpolation resampler for stereo frames.
-// ponytail: linear interpolation is enough for voice; swap for a windowed-sinc
-// resampler (rubato) if aliasing becomes audible on music or high-rate monitoring.
+/// Streaming linear interpolation for playback clock matching and monitoring.
 struct Resampler {
     step: f64,
     pos: f64,
@@ -629,5 +629,39 @@ mod tests {
         );
         let out = run(44_100, 48_000, &vec![0.0; 44_100]);
         assert!((out.len() as i64 - 48_000).abs() <= 1, "{}", out.len());
+    }
+
+    #[test]
+    fn capture_conversion_preserves_voice_band_and_rejects_images() {
+        use std::f64::consts::TAU;
+
+        let input: Vec<_> = (0..44_100)
+            .map(|n| (TAU * 8_000.0 * f64::from(n) / 44_100.0).sin() as f32)
+            .collect();
+        let mut resampler = CaptureResampler::new(44_100, RATE);
+        let mut out = Vec::new();
+        for chunk in input.chunks(512) {
+            let mut frames = chunk.iter().map(|&x| [x, -x]);
+            while let Some([left, right]) = resampler.next(|| frames.next()) {
+                assert_eq!(left, -right);
+                out.push(left);
+            }
+        }
+        assert!(out.len().abs_diff(RATE as usize) <= 1);
+        let samples = &out[480..47_520];
+        let amplitude = |hz: f64| {
+            let (re, im) = samples
+                .iter()
+                .enumerate()
+                .fold((0.0, 0.0), |(re, im), (n, &x)| {
+                    let (sin, cos) = (TAU * hz * n as f64 / f64::from(RATE)).sin_cos();
+                    (re + f64::from(x) * cos, im + f64::from(x) * sin)
+                });
+            20.0 * (2.0 * re.hypot(im) / samples.len() as f64).log10()
+        };
+        let voice = amplitude(8_000.0);
+        let image = amplitude(11_900.0);
+        eprintln!("8 kHz: {voice:.2} dBFS, 11.9 kHz image: {image:.2} dBFS");
+        assert!(voice.abs() < 0.1 && image < -60.0);
     }
 }
