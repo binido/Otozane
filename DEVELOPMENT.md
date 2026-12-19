@@ -10,7 +10,7 @@ scripts/build-hush.sh    # once: Hush runtime into third_party/hush (Hush tests 
 scripts/fetch-ysfx.sh    # once: ysfx sources into third_party/ysfx, built by build.rs (needs cmake; without it JSFX is disabled)
 cargo build
 cargo test --workspace
-cargo clippy --workspace --all-targets
+cargo clippy --workspace --all-targets -- -D warnings
 cargo fmt --all
 ```
 
@@ -23,6 +23,21 @@ scripts/build-rnnoise.sh   # static librnnoise.a into third_party/rnnoise, picke
 cargo build
 cargo test --workspace
 ```
+
+### Git pre-commit checks
+
+Install [pre-commit](https://pre-commit.com/#install) and enable it once per clone
+after setting up the Rust build dependencies above.
+
+```bash
+pre-commit install --allow-missing-config
+pre-commit run --all-files
+```
+
+The hook checks formatting and runs workspace Clippy with warnings denied when
+you stage Rust sources or Cargo configuration. It checks the Hush build
+script's Bash syntax when you stage changes to the script. GitHub Actions
+runs the full Hush build and test suites.
 
 ## Running against a separate configuration
 
@@ -175,17 +190,17 @@ Silicon macOS 26+ host before a release can be called ready:
 | `scripts/e2e.sh [input.wav] [chain-json]` | End-to-end audio check. Creates a temporary test source with `pw-loopback`, starts `otozaned` with an isolated config, sets the chain, plays a file into the test source and records **Otozane Microphone** with `pw-record`, then prints peak/RMS per 100 ms. Does not touch real devices. |
 | `scripts/e2e.sh --headless` | Starts a disposable PipeWire and WirePlumber session with D-Bus. Checks gain, digital mute, and recovery in one continuous synthetic recording and round-trips 0.6.1 profiles with unavailable effects. Use `--verify` to run in the current PipeWire session. Requires Python 3.11 or newer. |
 | `scripts/e2e-macos.sh` | macOS end-to-end check. Records **Otozane Microphone** continuously with effects off, across mute and recovery. Uses the real microphone, `INPUT=<device UID>` picks one. |
-| `scripts/build-driver.sh [OUT_DIR]` | Builds the Otozane Microphone audio driver (`Otozane.driver`) from `packaging/macos/driver` with the pinned libASPL release (default `third_party/driver`). |
-| `scripts/build-rnnoise.sh [OUT_DIR]` | Builds static RNNoise 0.2 (default `third_party/rnnoise`), for systems without a package. |
+| `scripts/build-driver.sh [OUT_DIR]` | Builds the Otozane Microphone driver with the active macOS SDK and the pinned libASPL release, applies its build compatibility patch, and treats C++ compiler warnings as errors (default `third_party/driver`). |
+| `scripts/build-rnnoise.sh [OUT_DIR]` | Applies the C prototype patch and builds the RNNoise 0.2 static library (default `third_party/rnnoise`). |
 | `scripts/package-macos.sh VERSION OUT_DIR` | Builds `Otozane.app` from `target/release` (`TARGET_DIR` overrides), signs it ad-hoc and packs `otozane-vVERSION-macos-arm64.dmg`. |
 | `scripts/tone.py OUT.wav SECONDS AMP [noise]` | Writes a 1 kHz sine or white noise test file. |
 | `scripts/analyze.py FILE.wav` | Peak and RMS per 100 ms block. |
 | `scripts/ipc.py JSON...` | Sends raw requests to the running service. |
 | `scripts/screenshot.sh OUT.png [page] [dark\|light]` | Renders the UI and saves a screenshot (uses `OTOZANE_SCREENSHOT`, `OTOZANE_PAGE`, `OTOZANE_THEME`; `OTOZANE_SCREENSHOT_SIZE=720x480` sets the window size). |
 | `scripts/icons.py` | Regenerates the Lucide font subset and `src/icons.rs`. |
-| `scripts/fetch-ysfx.sh [OUT_DIR]` | Fetches the pinned ysfx commit with its submodules (default `third_party/ysfx`) and applies the tracked source-budget patch. `otozane-plugins/build.rs` applies the same patch idempotently and builds with CMake; without the sources JSFX plugins fail to load with "built without JSFX support". |
+| `scripts/fetch-ysfx.sh [OUT_DIR]` | Fetches the pinned ysfx commit with its submodules (default `third_party/ysfx`) and applies the tracked patches. `otozane-plugins/build.rs` applies the same patches idempotently and builds with CMake. Without the sources, JSFX plugins fail to load with "built without JSFX support". |
 | `scripts/build-test-vst3.sh` | Builds the pinned ISC-licensed DPF Parameters, Latency, and MidiThrough examples as native VST3 and CLAP fixtures under `third_party/dpf-test/bin`. |
-| `scripts/build-hush.sh [OUT_DIR]` | Builds `libweya_nc.so` from the pinned Hush commit and copies it with the model and licences (default `third_party/hush`). `OTOZANE_HUSH_DIR` points the service at another directory. |
+| `scripts/build-hush.sh [OUT_DIR]` | Applies the tracked Rust lint patch to the pinned Hush source, builds the runtime with lint warnings denied, and copies it with the model and licences (default `third_party/hush`). `OTOZANE_HUSH_DIR` points the service at another directory. |
 | `scripts/publish-release.py` | Prepares `PKGBUILD` and `SHA256SUMS` (`prepare`), then stages assets in a GitHub draft release, reconciles missing or mismatched draft assets idempotently, verifies every remote asset and checksum, and promotes the draft (`publish`, with `--dry-run` support). |
 
 Example checks used during development:

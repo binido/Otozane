@@ -12,12 +12,15 @@ fn main() {
         return;
     }
     println!("cargo:rerun-if-changed={}", src.display());
-    // third_party is ignored, so the tracked patch is what makes the source
-    // bounds part of the build instead of a local edit.
-    let patch =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("patches/ysfx-source-budget.patch");
-    println!("cargo:rerun-if-changed={}", patch.display());
-    apply_patch(&src, &patch);
+    let patches = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("patches");
+    for name in [
+        "ysfx-source-budget.patch",
+        "ysfx-unused-parser-counter.patch",
+    ] {
+        let patch = patches.join(name);
+        println!("cargo:rerun-if-changed={}", patch.display());
+        apply_patch(&src, &patch);
+    }
     let out = cmake::Config::new(&src)
         .profile("Release")
         .define("YSFX_PLUGIN", "OFF")
@@ -47,6 +50,7 @@ fn apply_patch(src: &std::path::Path, patch: &std::path::Path) {
         .arg(src)
         .args(["apply", "--reverse", "--check"])
         .arg(patch)
+        .stderr(std::process::Stdio::null())
         .status()
         .is_ok_and(|s| s.success());
     if applied {

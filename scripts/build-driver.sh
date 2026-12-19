@@ -20,9 +20,13 @@ git -C "$work" init -q libASPL
 git -C "$work/libASPL" fetch -q --depth 1 "$LIBASPL_REPO" tag "$LIBASPL_TAG"
 git -C "$work/libASPL" checkout -q "$LIBASPL_TAG"
 [[ "$(git -C "$work/libASPL" rev-parse HEAD)" == "$LIBASPL_COMMIT" ]] || { echo "libASPL $LIBASPL_TAG moved" >&2; exit 1; }
+git -C "$work/libASPL" apply "$root/scripts/patches/libaspl-build-warnings.patch"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' "$root/Cargo.toml" | head -1)"
-cmake -S "$root/packaging/macos/driver" -B "$work/build" -DCMAKE_BUILD_TYPE=Release \
+sdkroot="${SDKROOT:-$(xcrun --sdk macosx --show-sdk-path)}"
+export CXXFLAGS="${CXXFLAGS:+$CXXFLAGS }-Werror"
+cmake -S "$root/packaging/macos/driver" -B "$work/build" \
+  -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_SYSROOT="$sdkroot" \
   -DLIBASPL_SOURCE_DIR="$work/libASPL" -DDRIVER_VERSION="$version" >/dev/null
 cmake --build "$work/build" --config Release -j "$(getconf _NPROCESSORS_ONLN)" >/dev/null
 

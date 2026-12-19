@@ -1,0 +1,35 @@
+--- a/thirdparty/WDL/source/WDL/eel2/y.tab.c
++++ b/thirdparty/WDL/source/WDL/eel2/y.tab.c
+@@ -65,7 +65,6 @@
+ #define yylval  nseellval
+ #define yychar  nseelchar
+ #define yydebug nseeldebug
+-#define yynerrs nseelnerrs
+ #define yylloc nseellloc
+ 
+ /* Tokens.  */
+@@ -1283,8 +1282,6 @@
+ /* The semantic value of the look-ahead symbol.  */
+ YYSTYPE yylval;
+ 
+-/* Number of syntax errors so far.  */
+-int yynerrs;
+ /* Location data for the look-ahead symbol.  */
+ YYLTYPE yylloc;
+ 
+@@ -1344,7 +1341,6 @@
+ 
+   yystate = 0;
+   yyerrstatus = 0;
+-  yynerrs = 0;
+   yychar = YYEMPTY;		/* Cause a token to be read.  */
+ 
+   /* Initialize stack pointers.
+@@ -1998,7 +1994,6 @@
+   /* If not already recovering from an error, report this error.  */
+   if (!yyerrstatus)
+     {
+-      ++yynerrs;
+ #if ! YYERROR_VERBOSE
+       yyerror (&yylloc, context, YY_("syntax error"));
+ #else
