@@ -288,6 +288,12 @@ fn start_processing() -> Result<Service, Box<dyn std::error::Error>> {
     let store = store::Store::new(store::config_dir());
     let mut settings = store.load_settings();
     settings.channels = settings.channels.clamp(1, 2);
+    if let Some(rate) = settings.input_sample_rate
+        && !otozane_core::config::INPUT_SAMPLE_RATES.contains(&rate)
+    {
+        eprintln!("unsupported input_sample_rate '{rate}'; using automatic");
+        settings.input_sample_rate = None;
+    }
     if let Err(e) = store::validate_name(&settings.active_profile) {
         // A bad name makes every profile save fail; recover with a known one.
         eprintln!(
@@ -335,7 +341,11 @@ fn start_processing() -> Result<Service, Box<dyn std::error::Error>> {
         settings.channels as usize,
     );
     #[cfg(target_os = "macos")]
-    let backend = backend::Backend::start(eng, settings.input_device.clone());
+    let backend = backend::Backend::start(
+        eng,
+        settings.input_device.clone(),
+        settings.input_sample_rate,
+    );
     let mut svc = Service::new(ctl, backend, store, settings);
     // Also makes sure the active profile exists on disk.
     svc.apply_chain(profile.chain)?;

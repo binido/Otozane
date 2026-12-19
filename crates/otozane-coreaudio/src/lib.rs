@@ -41,6 +41,7 @@ pub fn virtual_node_name() -> &'static str {
 
 enum Command {
     SetInput(Option<String>),
+    SetInputSampleRate(Option<u32>),
     SetMuted(bool),
     SetMonitor(bool),
     Quit,
@@ -74,7 +75,8 @@ pub struct Backend {
 impl Backend {
     /// Starts the backend thread. `input` is the device UID of the
     /// microphone to capture, or `None` to follow the system default.
-    pub fn start(engine: Engine, input: Option<String>) -> Self {
+    /// `input_sample_rate` optionally requests a specific physical input rate.
+    pub fn start(engine: Engine, input: Option<String>, input_sample_rate: Option<u32>) -> Self {
         let status = Arc::new(Mutex::new(Status::default()));
         let counters = Arc::new(Counters::default());
         let (out_tx, out_rx) = rtrb::RingBuffer::new(RING_FRAMES * STEREO);
@@ -94,7 +96,7 @@ impl Backend {
         let (tx, rx) = std::sync::mpsc::channel();
         let thread = std::thread::Builder::new()
             .name("otozane-coreaudio".into())
-            .spawn(move || run(shared, rx, input))
+            .spawn(move || run(shared, rx, input, input_sample_rate))
             .expect("failed to spawn Core Audio thread");
         Self {
             tx,
@@ -107,6 +109,11 @@ impl Backend {
     /// Switches the captured microphone. Takes effect asynchronously.
     pub fn set_input(&self, input: Option<String>) {
         let _ = self.tx.send(Command::SetInput(input));
+    }
+
+    /// Switches the preferred physical input sample rate (`None` = device default).
+    pub fn set_input_sample_rate(&self, sample_rate: Option<u32>) {
+        let _ = self.tx.send(Command::SetInputSampleRate(sample_rate));
     }
 
     /// Stops or resumes capture. While muted the virtual microphone receives silence.
@@ -129,9 +136,39 @@ impl Drop for Backend {
     }
 }
 
+/// Holds an `NSProcessInfo` latency-critical activity while audio capture is active,
+/// preventing App Nap and timer coalescing during prolonged silence or backgrounded UI.
+struct ActivityGuard {
+    token:
+        objc2::rc::Retained<objc2::runtime::ProtocolObject<dyn objc2_foundation::NSObjectProtocol>>,
+}
+
+impl ActivityGuard {
+    fn begin() -> Self {
+        use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+
+        let info = NSProcessInfo::processInfo();
+        let options = NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+            | NSActivityOptions::LatencyCritical;
+        let reason = NSString::from_str("Real-time microphone audio processing");
+        let token = info.beginActivityWithOptions_reason(options, &reason);
+        Self { token }
+    }
+}
+
+impl Drop for ActivityGuard {
+    fn drop(&mut self) {
+        let info = objc2_foundation::NSProcessInfo::processInfo();
+        // SAFETY: `self.token` was returned by `beginActivityWithOptions_reason`
+        // on `NSProcessInfo::processInfo()` and is ended exactly once on drop.
+        unsafe { info.endActivity(&self.token) };
+    }
+}
+
 /// A running stream and the device it plays or records.
 struct Running {
     uid: String,
+    requested_rate: Option<u32>,
     /// Set by the error callback, for example when the device is unplugged.
     failed: Arc<AtomicBool>,
     _stream: cpal::Stream,
@@ -141,37 +178,51 @@ impl Running {
     fn alive_on(&self, uid: Option<&str>) -> bool {
         Some(self.uid.as_str()) == uid && !self.failed.load(Ordering::Relaxed)
     }
+
+    fn alive_capture(&self, uid: Option<&str>, desired_rate: Option<u32>) -> bool {
+        self.alive_on(uid) && self.requested_rate == desired_rate
+    }
 }
 
 struct Main {
     host: cpal::Host,
     shared: Shared,
     desired: Option<String>,
+    desired_rate: Option<u32>,
     muted: bool,
     monitoring: bool,
     last_physical_default: Option<String>,
     capture: Option<Running>,
     output: Option<Running>,
     monitor: Option<Running>,
+    activity: Option<ActivityGuard>,
 }
 
-fn run(shared: Shared, rx: Receiver<Command>, input: Option<String>) {
+fn run(
+    shared: Shared,
+    rx: Receiver<Command>,
+    input: Option<String>,
+    input_sample_rate: Option<u32>,
+) {
     let mut m = Main {
         host: cpal::default_host(),
         shared,
         desired: input,
+        desired_rate: input_sample_rate,
         muted: false,
         monitoring: false,
         last_physical_default: None,
         capture: None,
         output: None,
         monitor: None,
+        activity: None,
     };
     let mut next_poll = Instant::now();
     let mut last_cycles = u64::MAX;
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
             Ok(Command::SetInput(d)) => m.desired = d,
+            Ok(Command::SetInputSampleRate(rate)) => m.desired_rate = rate,
             Ok(Command::SetMuted(on)) => m.muted = on,
             Ok(Command::SetMonitor(on)) => m.monitoring = on,
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
@@ -185,7 +236,11 @@ fn run(shared: Shared, rx: Receiver<Command>, input: Option<String>) {
                     rt.engine.pump();
                 }
                 last_cycles = cycles;
-                if Instant::now() < next_poll {
+                let stream_failed = [&m.capture, &m.output, &m.monitor]
+                    .into_iter()
+                    .flatten()
+                    .any(|s| s.failed.load(Ordering::Relaxed));
+                if !stream_failed && Instant::now() < next_poll {
                     continue;
                 }
             }
@@ -241,12 +296,20 @@ impl Main {
         let capture_state = if self
             .capture
             .as_ref()
-            .is_some_and(|c| c.alive_on(target.as_deref()))
+            .is_some_and(|c| c.alive_capture(target.as_deref(), self.desired_rate))
         {
             None
         } else {
             // Drop the old stream first, the engine can only be driven by one.
             self.capture = None;
+            self.shared
+                .counters
+                .capture_quantum
+                .store(0, Ordering::Release);
+            self.shared
+                .counters
+                .capture_sample_rate
+                .store(0, Ordering::Relaxed);
             self.shared.out_rx.lock().unwrap().set_capturing(false);
             Some(match (&target, self.muted, output_ready) {
                 (_, true, _) => CaptureState::Muted,
@@ -257,7 +320,7 @@ impl Main {
                 (Some(uid), ..) => {
                     match find(self.host.input_devices(), uid)
                         .ok_or_else(|| "device disappeared".to_string())
-                        .and_then(|d| create_capture(&d, &self.shared))
+                        .and_then(|d| create_capture(&d, &self.shared, self.desired_rate))
                     {
                         Ok(c) => {
                             self.capture = Some(c);
@@ -269,6 +332,11 @@ impl Main {
                 }
             })
         };
+        if self.capture.is_some() {
+            self.activity.get_or_insert_with(ActivityGuard::begin);
+        } else {
+            self.activity = None;
+        }
 
         let out_uid = self
             .host
@@ -402,22 +470,61 @@ fn error_flag() -> (Arc<AtomicBool>, impl FnMut(cpal::Error) + Send + 'static) {
     })
 }
 
-fn play(stream: cpal::Stream, uid: String, failed: Arc<AtomicBool>) -> Result<Running, String> {
+fn play(
+    stream: cpal::Stream,
+    uid: String,
+    requested_rate: Option<u32>,
+    failed: Arc<AtomicBool>,
+) -> Result<Running, String> {
     stream.play().map_err(|e| e.to_string())?;
     Ok(Running {
         uid,
+        requested_rate,
         failed,
         _stream: stream,
     })
 }
 
-fn create_capture(device: &cpal::Device, shared: &Shared) -> Result<Running, String> {
-    let config = device
-        .default_input_config()
-        .map_err(|e| e.to_string())?
-        .config();
+/// Picks the capture rate to request: `desired_rate` if the device supports it,
+/// otherwise the device's current `default_rate`.
+fn select_capture_rate(
+    default_rate: u32,
+    desired_rate: Option<u32>,
+    supported_ranges: impl IntoIterator<Item = (u32, u32)>,
+) -> u32 {
+    let Some(target) = desired_rate else {
+        return default_rate;
+    };
+    if target == default_rate {
+        return default_rate;
+    }
+    if supported_ranges
+        .into_iter()
+        .any(|(min, max)| target >= min && target <= max)
+    {
+        target
+    } else {
+        default_rate
+    }
+}
+
+/// Estimated 48 kHz frames produced by one capture callback of `input_frames` at `sample_rate`.
+fn expected_capture_quantum(input_frames: usize, sample_rate: u32) -> u32 {
+    if input_frames == 0 || sample_rate == 0 {
+        return 0;
+    }
+    ((input_frames as u64 * u64::from(RATE)).div_ceil(u64::from(sample_rate))) as u32
+}
+
+fn build_capture_stream(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    shared: &Shared,
+    requested_rate: Option<u32>,
+) -> Result<Running, String> {
     let in_ch = config.channels as usize;
-    let mut resampler = CaptureResampler::new(config.sample_rate, RATE);
+    let in_rate = config.sample_rate;
+    let mut resampler = CaptureResampler::new(in_rate, RATE);
     let (rt, counters, monitor_on) = (
         shared.rt.clone(),
         shared.counters.clone(),
@@ -431,6 +538,14 @@ fn create_capture(device: &cpal::Device, shared: &Shared) -> Result<Running, Str
             config,
             move |data, _| {
                 let Ok(mut rt) = rt.try_lock() else { return };
+                // Publish the expected quantum before pushing into the output ring so
+                // playback never primes against a stale zero quantum on startup.
+                if counters.capture_quantum.load(Ordering::Relaxed) == 0 {
+                    let est = expected_capture_quantum(data.len() / in_ch, in_rate);
+                    if est > 0 {
+                        counters.capture_quantum.store(est, Ordering::Release);
+                    }
+                }
                 let mut quantum = 0;
                 for chunk in data.chunks(CHUNK_FRAMES * in_ch) {
                     let mut frames = chunk
@@ -466,14 +581,58 @@ fn create_capture(device: &cpal::Device, shared: &Shared) -> Result<Running, Str
                 }
                 counters
                     .capture_quantum
-                    .store(quantum as u32, Ordering::Relaxed);
+                    .store(quantum as u32, Ordering::Release);
                 counters.capture_cycles.fetch_add(1, Ordering::Relaxed);
             },
             on_error,
             None,
         )
         .map_err(|e| e.to_string())?;
-    play(stream, uid(device).unwrap_or_default(), failed)
+    let running = play(
+        stream,
+        uid(device).unwrap_or_default(),
+        requested_rate,
+        failed,
+    )?;
+    shared
+        .counters
+        .capture_sample_rate
+        .store(in_rate, Ordering::Relaxed);
+    Ok(running)
+}
+
+fn create_capture(
+    device: &cpal::Device,
+    shared: &Shared,
+    desired_rate: Option<u32>,
+) -> Result<Running, String> {
+    let default = device
+        .default_input_config()
+        .map_err(|e| e.to_string())?
+        .config();
+    let ranges: Vec<(u32, u32)> = device
+        .supported_input_configs()
+        .map(|it| {
+            it.map(|r| (r.min_sample_rate(), r.max_sample_rate()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let chosen_rate = select_capture_rate(default.sample_rate, desired_rate, ranges);
+    let preferred = cpal::StreamConfig {
+        sample_rate: chosen_rate,
+        ..default
+    };
+    match build_capture_stream(device, preferred, shared, desired_rate) {
+        Ok(running) => Ok(running),
+        Err(err) if chosen_rate != default.sample_rate => {
+            eprintln!(
+                "capture: could not switch input to {chosen_rate} Hz ({err}); using {} Hz",
+                default.sample_rate
+            );
+            build_capture_stream(device, default, shared, desired_rate)
+        }
+        Err(err) => Err(err),
+    }
 }
 
 /// Plays the output ring into the virtual microphone at 48 kHz.
@@ -501,7 +660,7 @@ fn create_output(device: &cpal::Device, shared: &Shared) -> Result<Running, Stri
                         .fetch_add(missing as u64, Ordering::Relaxed);
                     return;
                 };
-                let q = counters.capture_quantum.load(Ordering::Relaxed) as usize;
+                let q = counters.capture_quantum.load(Ordering::Acquire) as usize;
                 let (missing, skipped, left) = playback.render(&mut rx, out, q);
                 counters
                     .underrun_frames
@@ -515,7 +674,7 @@ fn create_output(device: &cpal::Device, shared: &Shared) -> Result<Running, Stri
             None,
         )
         .map_err(|e| e.to_string())?;
-    play(stream, OUTPUT_UID.into(), failed)
+    play(stream, OUTPUT_UID.into(), None, failed)
 }
 
 /// Plays the monitor ring to `device` at its own rate and channel count.
@@ -565,7 +724,7 @@ fn create_monitor(device: &cpal::Device, shared: &Shared) -> Result<Running, Str
             None,
         )
         .map_err(|e| e.to_string())?;
-    play(stream, uid(device).unwrap_or_default(), failed)
+    play(stream, uid(device).unwrap_or_default(), None, failed)
 }
 
 /// Streaming linear interpolation for playback clock matching and monitoring.
@@ -663,5 +822,25 @@ mod tests {
         let image = amplitude(11_900.0);
         eprintln!("8 kHz: {voice:.2} dBFS, 11.9 kHz image: {image:.2} dBFS");
         assert!(voice.abs() < 0.1 && image < -60.0);
+    }
+
+    #[test]
+    fn select_capture_rate_uses_preferred_only_when_supported() {
+        let ranges = [(44_100, 44_100), (48_000, 48_000), (96_000, 96_000)];
+        assert_eq!(select_capture_rate(44_100, None, ranges), 44_100);
+        assert_eq!(select_capture_rate(44_100, Some(48_000), ranges), 48_000);
+        assert_eq!(select_capture_rate(48_000, Some(44_100), ranges), 44_100);
+        // Bluetooth-style mic supporting only 16 kHz falls back to default.
+        assert_eq!(
+            select_capture_rate(16_000, Some(48_000), [(16_000, 16_000)]),
+            16_000
+        );
+    }
+
+    #[test]
+    fn expected_capture_quantum_scales_input_block_to_48k() {
+        assert_eq!(expected_capture_quantum(512, 48_000), 512);
+        assert_eq!(expected_capture_quantum(512, 44_100), 558);
+        assert_eq!(expected_capture_quantum(0, 48_000), 0);
     }
 }
