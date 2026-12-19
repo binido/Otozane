@@ -183,6 +183,7 @@ impl Hush {
         let join = std::thread::Builder::new()
             .name("hush".into())
             .spawn(move || {
+                set_worker_qos();
                 while !stop2.load(Ordering::Acquire) {
                     while let Ok(frame) = worker_rx.pop() {
                         let mut out = Frame {
@@ -344,6 +345,23 @@ impl Drop for Hush {
         }
     }
 }
+
+#[cfg(target_os = "macos")]
+fn set_worker_qos() {
+    // QOS_CLASS_USER_INTERACTIVE from <sys/qos.h>: keeps Hush inference off
+    // throttled background/efficiency scheduling during long quiet intervals.
+    const QOS_CLASS_USER_INTERACTIVE: u32 = 0x21;
+    unsafe extern "C" {
+        fn pthread_set_qos_class_self_np(qos_class: u32, relative_priority: i32) -> i32;
+    }
+    // SAFETY: Configures QoS only for the calling Hush worker thread.
+    unsafe {
+        let _ = pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_worker_qos() {}
 
 mod ffi {
     use super::*;
