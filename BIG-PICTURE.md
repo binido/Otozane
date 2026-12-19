@@ -10,19 +10,20 @@ For calls, recordings, or streams, select **Otozane Microphone** in the app you 
 Otozane runs on Linux with PipeWire and on macOS 26 or later on Apple Silicon.
 The `otozaned` background service processes the audio. [README.md](README.md)
 
-GitHub published `v0.6.2` on 2026-11-28. [Release](https://github.com/binido/Otozane/releases/tag/v0.6.2)
+GitHub published `v0.8.0` on 2026-12-17. [Release](https://github.com/binido/Otozane/releases/tag/v0.8.0)
 
 ## What is in it
 
-The 2026-11-28 release includes fixes for the equalizer, Hush, and the macOS
-virtual microphone. The published packages passed checksum verification.
+The 2026-12-17 `v0.8.0` release adds native macOS Audio Unit effects, Linux and
+macOS LV2 effects, and the macOS 44.1 kHz input converter fix, following `v0.7.0`
+on 2026-12-12 (macOS VST3 and cross-platform CLAP plugins). [CHANGELOG.md](CHANGELOG.md)
 Rows group files that serve the same purpose and have the same Git measurements.
 
 The project is 22 days old. The first parts can reach six months of inactivity on 2027-05-10.
 
 | Project area | What it does | Stage | Last worked on | Signal |
 | --- | --- | --- | --- | --- |
-| Audio processing and controls | Microphone capture, effects, profiles, plugins (including macOS VST3 on main), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | built - not shipped (4 Dec) | 2026-12-04 | `active` |
+| Audio processing and controls | Microphone capture, effects, profiles, plugins (VST3, CLAP, LV2, JSFX, and macOS AU; macOS VST3 and CLAP shipped in `v0.7.0`, AU and LV2 in `v0.8.0`), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | live (17 Dec) | 2026-12-17 | `active` |
 | Research and contracts | Hush measurements, the 1.0 plugin host contract, and screenshots of the interface. [docs/](docs/) | live (4 Dec) | 2026-12-04 | `active` |
 | Installation | Files for Linux packages, the macOS app, and the macOS virtual microphone driver. [packaging/](packaging/) | live (25 Nov) | 2026-11-25 | `active` |
 | Build and checks | Scripts to build packages, fixture bundles, and audio/profile checks on Linux and macOS, plus cross-platform PR CI. [scripts/](scripts/) | live (4 Dec) | 2026-12-04 | `active` |
