@@ -3,6 +3,31 @@
 Every release has a section here. The release workflow publishes the section
 for the tagged version as the GitHub release notes and fails if it is missing.
 
+## 0.8.1 - 2026-12-19
+
+### New
+
+- **macOS input sample rate selector.** **Settings → Audio** now lets you pick
+  **Auto**, **44.1 kHz**, or **48 kHz** for the physical microphone while
+  keeping internal processing at 48 kHz. Unsupported rates and failed rate
+  switches fall back to the device's default rate. **Diagnostics** also shows
+  the active capture sample rate.
+
+### Fixed
+
+- **macOS startup and post-silence audio dropouts.** Increased playback jitter
+  headroom, preserved learned clock-drift correction across buffer trims,
+  guarded initial capture quantum startup, prevented App Nap and timer
+  coalescing during active capture, and raised the Hush worker thread priority
+  on macOS.
+- **macOS virtual microphone driver.** Added a 64-frame safety offset for Core
+  Audio aggregate devices, preserved buffered audio across short write gaps, and
+  reset the ring run when a new I/O epoch starts. Reinstall **Otozane
+  Microphone** from **Settings → Virtual microphone** after updating to apply
+  the driver update.
+
+**Full diff**: https://github.com/binido/Otozane/compare/v0.8.0...v0.8.1
+
 ## 0.8.0 - 2026-12-17
 
 ### New

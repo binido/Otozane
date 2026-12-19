@@ -28,13 +28,14 @@ Work through the milestones below in order.
 | LV2 | Add | Add |
 | LADSPA | Add | Add |
 | JSFX | Keep existing support | Keep existing support |
-| VST2 | Resolve distribution feasibility | Resolve distribution feasibility |
+| VST2 | Excluded from 1.0 | Excluded from 1.0 |
 
 - [ ] Add macOS VST3 first, then CLAP on both platforms and AU on macOS. Add
   LV2 and LADSPA for native binaries on each platform.
-- [ ] Resolve whether Otozane can distribute a VST2 host on Linux and macOS.
-  Include VST2 if a distributable implementation is confirmed. Otherwise
-  document the limitation before release. [Steinberg's VST2 host licensing statement](https://forums.steinberg.net/t/can-i-create-vst-2-support-for-host-application-vst-3-license/202012/4)
+- [x] Resolved VST2 distribution feasibility: VST2 is excluded from Otozane 1.0
+  and documented as a limitation. [VST2 decision](docs/vst2-decision.md),
+  [README limitation](README.md#features),
+  [Steinberg's VST2 host licensing statement](https://forums.steinberg.net/t/can-i-create-vst-2-support-for-host-application-vst-3-license/202012/4)
 - [ ] For each format and supported platform, verify discovery, mono and stereo
   processing, parameter editing in Otozane, bypass, latency compensation where
   applicable, and profile state restore using native test effects. Include a
