@@ -159,7 +159,8 @@ impl Playback {
             let step = self.resampler.step;
             self.resampler = Resampler::new(RATE, RATE);
             self.resampler.step = step;
-            self.mean_fill = Some(target_fill as f64);
+            let bias = (step - 1.0) / CORRECTION_PER_FRAME;
+            self.mean_fill = Some(target_fill as f64 + bias);
             self.start_transition();
         }
         if self.buffering != Buffering::Playing {
@@ -389,6 +390,38 @@ mod tests {
         assert_eq!((missing, skipped, fill), (0, 4 * PLAY, target));
         assert_smooth(&out, SIGNAL, 0.015);
         assert_eq!(&out[out.len() - STEREO..], &OTHER_SIGNAL);
+    }
+
+    #[test]
+    fn stale_trim_preserves_learned_clock_ratio() {
+        let (mut tx, mut ring, mut playback) = setup();
+        let mut out = [0.0; PLAY * STEREO];
+        let target = CAPTURE + JITTER_HEADROOM;
+        push_stereo(&mut tx, &SIGNAL.repeat(PLAY + target), STEREO);
+        playback.render(&mut ring, &mut out, CAPTURE);
+
+        // Simulate a faster capture clock until the controller learns a non-nominal step.
+        let faster = PLAY + 1;
+        for _ in 0..200 {
+            push_stereo(&mut tx, &SIGNAL.repeat(faster), STEREO);
+            playback.render(&mut ring, &mut out, CAPTURE);
+        }
+        let learned = playback.resampler.step;
+        assert!(
+            learned > 1.00005,
+            "expected controller to learn clock drift, got {learned}"
+        );
+
+        // Trigger a stale trim and verify the learned step survives the same render call.
+        push_stereo(&mut tx, &OTHER_SIGNAL.repeat(5 * PLAY), STEREO);
+        let (missing, skipped, _) = playback.render(&mut ring, &mut out, CAPTURE);
+        assert_eq!(missing, 0);
+        assert!(skipped > 0);
+        assert!(
+            (playback.resampler.step - learned).abs() < 1e-5,
+            "step collapsed after trim: learned={learned}, after={}",
+            playback.resampler.step
+        );
     }
 
     #[test]

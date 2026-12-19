@@ -169,6 +169,8 @@ impl Drop for ActivityGuard {
 struct Running {
     uid: String,
     requested_rate: Option<u32>,
+    /// True when the capture stream opened at a non-default requested rate.
+    switched_rate: bool,
     /// Set by the error callback, for example when the device is unplugged.
     failed: Arc<AtomicBool>,
     _stream: cpal::Stream,
@@ -189,6 +191,9 @@ struct Main {
     shared: Shared,
     desired: Option<String>,
     desired_rate: Option<u32>,
+    /// `(device_uid, desired_rate)` that opened at a non-default rate and then
+    /// reported a terminal runtime error; cleared on device removal or settings change.
+    failed_preferred_rate: Option<(String, u32)>,
     muted: bool,
     monitoring: bool,
     last_physical_default: Option<String>,
@@ -209,6 +214,7 @@ fn run(
         shared,
         desired: input,
         desired_rate: input_sample_rate,
+        failed_preferred_rate: None,
         muted: false,
         monitoring: false,
         last_physical_default: None,
@@ -221,8 +227,14 @@ fn run(
     let mut last_cycles = u64::MAX;
     loop {
         match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(Command::SetInput(d)) => m.desired = d,
-            Ok(Command::SetInputSampleRate(rate)) => m.desired_rate = rate,
+            Ok(Command::SetInput(d)) => {
+                m.desired = d;
+                m.failed_preferred_rate = None;
+            }
+            Ok(Command::SetInputSampleRate(rate)) => {
+                m.desired_rate = rate;
+                m.failed_preferred_rate = None;
+            }
             Ok(Command::SetMuted(on)) => m.muted = on,
             Ok(Command::SetMonitor(on)) => m.monitoring = on,
             Ok(Command::Quit) | Err(RecvTimeoutError::Disconnected) => return,
@@ -293,6 +305,12 @@ impl Main {
             )
         };
 
+        if let Some((failed_uid, _)) = &self.failed_preferred_rate
+            && !devices.iter().any(|d| &d.name == failed_uid)
+        {
+            self.failed_preferred_rate = None;
+        }
+
         let capture_state = if self
             .capture
             .as_ref()
@@ -300,6 +318,21 @@ impl Main {
         {
             None
         } else {
+            // If a stream running at a non-default preferred rate fails while the
+            // device is still present, fall back to the device's default rate on
+            // recovery instead of looping on the failing preference.
+            if let Some(c) = &self.capture
+                && c.failed.load(Ordering::Relaxed)
+                && c.switched_rate
+                && target.as_deref() == Some(c.uid.as_str())
+                && let Some(rate) = c.requested_rate
+            {
+                eprintln!(
+                    "capture: {rate} Hz stream failed on {}; falling back to device default rate",
+                    c.uid
+                );
+                self.failed_preferred_rate = Some((c.uid.clone(), rate));
+            }
             // Drop the old stream first, the engine can only be driven by one.
             self.capture = None;
             self.shared
@@ -318,9 +351,16 @@ impl Main {
                 }
                 (None, ..) => CaptureState::WaitingForDevice(self.desired.clone()),
                 (Some(uid), ..) => {
+                    let try_rate = effective_capture_rate(
+                        uid,
+                        self.desired_rate,
+                        self.failed_preferred_rate
+                            .as_ref()
+                            .map(|(u, r)| (u.as_str(), *r)),
+                    );
                     match find(self.host.input_devices(), uid)
                         .ok_or_else(|| "device disappeared".to_string())
-                        .and_then(|d| create_capture(&d, &self.shared, self.desired_rate))
+                        .and_then(|d| create_capture(&d, &self.shared, self.desired_rate, try_rate))
                     {
                         Ok(c) => {
                             self.capture = Some(c);
@@ -474,15 +514,32 @@ fn play(
     stream: cpal::Stream,
     uid: String,
     requested_rate: Option<u32>,
+    switched_rate: bool,
     failed: Arc<AtomicBool>,
 ) -> Result<Running, String> {
     stream.play().map_err(|e| e.to_string())?;
     Ok(Running {
         uid,
         requested_rate,
+        switched_rate,
         failed,
         _stream: stream,
     })
+}
+
+/// Drops `desired_rate` for a device whose switched-rate stream already failed
+/// at runtime so recovery opens at the device's default rate instead of looping.
+fn effective_capture_rate(
+    uid: &str,
+    desired_rate: Option<u32>,
+    failed_preferred: Option<(&str, u32)>,
+) -> Option<u32> {
+    let rate = desired_rate?;
+    if failed_preferred == Some((uid, rate)) {
+        None
+    } else {
+        Some(rate)
+    }
 }
 
 /// Picks the capture rate to request: `desired_rate` if the device supports it,
@@ -521,6 +578,7 @@ fn build_capture_stream(
     config: cpal::StreamConfig,
     shared: &Shared,
     requested_rate: Option<u32>,
+    switched_rate: bool,
 ) -> Result<Running, String> {
     let in_ch = config.channels as usize;
     let in_rate = config.sample_rate;
@@ -592,6 +650,7 @@ fn build_capture_stream(
         stream,
         uid(device).unwrap_or_default(),
         requested_rate,
+        switched_rate,
         failed,
     )?;
     shared
@@ -604,7 +663,8 @@ fn build_capture_stream(
 fn create_capture(
     device: &cpal::Device,
     shared: &Shared,
-    desired_rate: Option<u32>,
+    requested_rate: Option<u32>,
+    try_rate: Option<u32>,
 ) -> Result<Running, String> {
     let default = device
         .default_input_config()
@@ -617,19 +677,20 @@ fn create_capture(
                 .collect()
         })
         .unwrap_or_default();
-    let chosen_rate = select_capture_rate(default.sample_rate, desired_rate, ranges);
+    let chosen_rate = select_capture_rate(default.sample_rate, try_rate, ranges);
+    let switched = chosen_rate != default.sample_rate;
     let preferred = cpal::StreamConfig {
         sample_rate: chosen_rate,
         ..default
     };
-    match build_capture_stream(device, preferred, shared, desired_rate) {
+    match build_capture_stream(device, preferred, shared, requested_rate, switched) {
         Ok(running) => Ok(running),
-        Err(err) if chosen_rate != default.sample_rate => {
+        Err(err) if switched => {
             eprintln!(
                 "capture: could not switch input to {chosen_rate} Hz ({err}); using {} Hz",
                 default.sample_rate
             );
-            build_capture_stream(device, default, shared, desired_rate)
+            build_capture_stream(device, default, shared, requested_rate, false)
         }
         Err(err) => Err(err),
     }
@@ -674,7 +735,7 @@ fn create_output(device: &cpal::Device, shared: &Shared) -> Result<Running, Stri
             None,
         )
         .map_err(|e| e.to_string())?;
-    play(stream, OUTPUT_UID.into(), None, failed)
+    play(stream, OUTPUT_UID.into(), None, false, failed)
 }
 
 /// Plays the monitor ring to `device` at its own rate and channel count.
@@ -724,7 +785,7 @@ fn create_monitor(device: &cpal::Device, shared: &Shared) -> Result<Running, Str
             None,
         )
         .map_err(|e| e.to_string())?;
-    play(stream, uid(device).unwrap_or_default(), None, failed)
+    play(stream, uid(device).unwrap_or_default(), None, false, failed)
 }
 
 /// Streaming linear interpolation for playback clock matching and monitoring.
@@ -842,5 +903,25 @@ mod tests {
         assert_eq!(expected_capture_quantum(512, 48_000), 512);
         assert_eq!(expected_capture_quantum(512, 44_100), 558);
         assert_eq!(expected_capture_quantum(0, 48_000), 0);
+    }
+
+    #[test]
+    fn effective_capture_rate_falls_back_after_runtime_failure_on_same_device() {
+        assert_eq!(
+            effective_capture_rate("dev-a", Some(48_000), None),
+            Some(48_000)
+        );
+        assert_eq!(
+            effective_capture_rate("dev-a", Some(48_000), Some(("dev-a", 48_000))),
+            None
+        );
+        assert_eq!(
+            effective_capture_rate("dev-a", Some(44_100), Some(("dev-a", 48_000))),
+            Some(44_100)
+        );
+        assert_eq!(
+            effective_capture_rate("dev-b", Some(48_000), Some(("dev-a", 48_000))),
+            Some(48_000)
+        );
     }
 }
