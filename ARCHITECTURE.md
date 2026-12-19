@@ -75,35 +75,45 @@ crate compiles to nothing on the other OS.
 - **Virtual microphone driver.** `packaging/macos/driver` is a Core Audio
   server plug-in built on libASPL (`scripts/build-driver.sh`). It publishes one
   device, Otozane Microphone (UID `OtozaneMicrophone_UID`, 48 kHz, stereo,
-  float), with an output and an input stream joined by a ring indexed by
-  device sample time. Writes are accepted only from the client with bundle id
-  `io.github.binido.otozane.service` (otozaned's embedded Info.plist), so no
-  other app can leak into the microphone. Reads outside the writer's current
-  run return silence, so a stopped service leaves no stale audio. The device
-  can be the default input but not the default output. The app installs it
-  into `/Library/Audio/Plug-Ins/HAL` with an administrator prompt and restarts
-  coreaudiod. The backend finds the device by UID and never lists it as an input.
+  float, 64-frame safety offset), with an output and an input stream joined by a
+  ring indexed by device sample time. Writes are accepted only from the client
+  with bundle id `io.github.binido.otozane.service` (otozaned's embedded
+  Info.plist), so no other app can leak into the microphone. Short write gaps
+  (up to 4096 frames) are zero-filled in place so readers keep valid frames
+  written before a missed cycle; larger gaps or clock resets start a new run and
+  reads outside the current run return silence, so a stopped service leaves no
+  stale audio. The device can be the default input but not the default output.
+  The app installs it into `/Library/Audio/Plug-Ins/HAL` with an administrator
+  prompt and restarts coreaudiod. The backend finds the device by UID and never
+  lists it as an input.
 - **Devices are polled once a second** through `cpal`, ids are Core Audio
-  device UIDs. A stream whose error callback fired (device unplugged) is
-  dropped and recreated when the device is back. Transport type (virtual,
-  aggregate) is read from Core Audio directly, "Automatic" skips those.
-- **Capture** opens the device at its default rate and channel count, takes the
-  first two channels (duplicates a mono input), and converts to 48 kHz in steps
-  of up to 1024 input frames. The windowed-sinc filter suppresses spectral images
-  and aliasing. Its coefficients are prepared before the stream starts, and its
-  history is retained across callbacks. At 48 kHz the input passes through
-  directly. The engine selects the left channel for a mono chain. Switching
-  the chain format keeps the stream open.
-- **Virtual microphone playback** waits for one playback buffer plus one capture
-  buffer before starting or recovering. It targets a queue of one capture buffer
-  after playback (about 12 ms for 512 input frames at 44.1 kHz). The queue fill
-  is smoothed with a two-second time constant and adjusts the stereo interpolation
-  ratio by up to ±1000 ppm to match the independent clocks. A 128-frame ramp
-  (2.7 ms) fades to silence on underruns and blends back in on recovery or
-  stale-audio skips.
+  device UIDs. A stream whose error callback fired (device unplugged or sample
+  rate invalidated) is dropped and recreated on the next 100 ms tick. Transport
+  type (virtual, aggregate) is read from Core Audio directly, "Automatic" skips
+  those. While capture is active, the backend holds an `NSProcessInfo`
+  latency-critical activity (allowing idle system sleep) to prevent App Nap and
+  timer coalescing during prolonged silence.
+- **Capture** opens the device at its default rate or the user's preferred
+  input sample rate (`Auto`, `44.1 kHz`, or `48 kHz`, falling back to the
+  device default when unsupported), takes the first two channels (duplicates a
+  mono input), and converts to 48 kHz in steps of up to 1024 input frames. The
+  windowed-sinc filter suppresses spectral images and aliasing. Its coefficients
+  are prepared before the stream starts, and its history is retained across
+  callbacks. At 48 kHz the input passes through directly. The engine selects the
+  left channel for a mono chain. Switching the chain format keeps the stream
+  open.
+- **Virtual microphone playback** waits for the first capture quantum to be
+  published and for one playback buffer plus `max(capture, playback)` plus
+  384 frames (8 ms) of jitter headroom before starting or recovering. The queue
+  fill is smoothed with a two-second time constant and adjusts the stereo
+  interpolation ratio by up to ±1000 ppm to match the independent clocks. A
+  128-frame ramp (2.7 ms) fades to silence on underruns and blends back in on
+  recovery or stale-audio skips, preserving the learned clock ratio across
+  transient stale trims.
   The underrun counter includes recovery time, and the skipped-frame counter
-  reports latency trims. Stopping capture clears queued audio and emits digital
-  silence. A stream replacement resets the playback timing state.
+  reports latency trims. Stopping capture clears queued audio, resets the
+  published capture quantum, and emits digital silence. A stream replacement
+  resets the playback timing state.
 - **Monitor** plays the monitor ring to the system default output at that
   device's rate. It uses the nominal rate ratio and discards stale audio beyond
   one monitor buffer plus one capture buffer, with a 256-frame margin. It is
