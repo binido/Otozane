@@ -1,0 +1,51 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 1fe2ad0..43c187b 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -102,7 +102,7 @@ foreach(CLASS IN LISTS OBJECT_LIST)
+     set(BYPRODUCTS "")
+   endif()
+   add_custom_command(
+-    TARGET "gen"
++    TARGET "gen" POST_BUILD
+     COMMAND cd "${PROJECT_SOURCE_DIR}" &&
+       "${PROJECT_SOURCE_DIR}/scripts/generate-accessors.py"
+         -i "src/${CLASS}.json"
+@@ -125,7 +125,7 @@ else()
+   set(BYPRODUCTS "")
+ endif()
+ add_custom_command(
+-  TARGET "gen"
++  TARGET "gen" POST_BUILD
+   COMMAND cd "${PROJECT_SOURCE_DIR}" &&
+     "${PROJECT_SOURCE_DIR}/scripts/generate-bridge.py"
+     -i "src/Bridge.json"
+@@ -146,7 +146,7 @@ else()
+   set(BYPRODUCTS "")
+ endif()
+ add_custom_command(
+-  TARGET "gen"
++  TARGET "gen" POST_BUILD
+   COMMAND cd "${PROJECT_SOURCE_DIR}" &&
+     "${PROJECT_SOURCE_DIR}/scripts/generate-strings.py"
+     -c "${CMAKE_CXX_COMPILER}"
+diff --git a/include/aspl/Stream.hpp b/include/aspl/Stream.hpp
+index 5553d5f..ead896f 100644
+--- a/include/aspl/Stream.hpp
++++ b/include/aspl/Stream.hpp
+@@ -47,11 +47,11 @@ struct StreamParameters
+         .mFormatID = kAudioFormatLinearPCM,
+         .mFormatFlags = kAudioFormatFlagIsSignedInteger | kAudioFormatFlagsNativeEndian |
+                         kAudioFormatFlagIsPacked,
+-        .mBitsPerChannel = 16,
+-        .mChannelsPerFrame = 2,
+-        .mBytesPerFrame = 4,
+-        .mFramesPerPacket = 1,
+         .mBytesPerPacket = 4,
++        .mFramesPerPacket = 1,
++        .mBytesPerFrame = 4,
++        .mChannelsPerFrame = 2,
++        .mBitsPerChannel = 16,
+     };
+ 
+     //! Additional presentation latency the stream has.

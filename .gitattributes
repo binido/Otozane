@@ -1,2 +1,3 @@
 # Patch context lines for blank source lines are a single space.
 crates/otozane-plugins/patches/*.patch -whitespace
+scripts/patches/*.patch -whitespace

@@ -152,7 +152,6 @@ jobs:
         run: scripts/fetch-ysfx.sh
 
       - name: Build the audio driver
-        if: github.ref_type == 'tag'
         run: scripts/build-driver.sh third_party/driver
 
       - name: Lint (debug)

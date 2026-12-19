@@ -1,0 +1,26 @@
+repos:
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: Rust formatting
+        entry: bash scripts/pre-commit-cargo.sh fmt --all -- --check
+        language: system
+        pass_filenames: false
+        files: &rust_inputs >-
+          (?x)(^|/)(Cargo\.(toml|lock)|rust-toolchain(\.toml)?|\.?(rustfmt|clippy)\.toml)$
+          | \.rs$
+          | ^(\.cargo/.*\.toml|\.pre-commit-config\.yaml|scripts/pre-commit-cargo\.sh)$
+
+      - id: cargo-clippy
+        name: Rust Clippy
+        entry: bash scripts/pre-commit-cargo.sh clippy --locked --workspace --all-targets -- -D warnings
+        language: system
+        pass_filenames: false
+        files: *rust_inputs
+
+      - id: hush-build-script
+        name: Hush build script syntax
+        entry: bash -n scripts/build-hush.sh
+        language: system
+        pass_filenames: false
+        files: '^(\.pre-commit-config\.yaml|scripts/build-hush\.sh)$'
