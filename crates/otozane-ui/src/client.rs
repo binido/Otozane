@@ -886,6 +886,7 @@ mod tests {
             version: "0.6.0".into(),
             capture: otozane_core::protocol::CaptureState::Starting,
             input_device: None,
+            input_sample_rate: None,
             devices: Vec::new(),
             virtual_source_ready: false,
             processing_enabled: true,

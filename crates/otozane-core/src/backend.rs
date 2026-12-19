@@ -46,6 +46,8 @@ pub struct Counters {
     /// Frames in the most recent capture/playback buffers (graph quantum).
     pub capture_quantum: AtomicU32,
     pub playback_quantum: AtomicU32,
+    /// Actual capture sample rate in Hz (`0` when not capturing).
+    pub capture_sample_rate: AtomicU32,
     /// Frames left queued in the output ring after the last playback cycle.
     pub ring_fill: AtomicU32,
     /// Number of capture callbacks that reached the engine.

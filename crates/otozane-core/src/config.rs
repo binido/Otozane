@@ -197,13 +197,19 @@ impl Profile {
     }
 }
 
+/// Supported preferred input sample rates in Hz (in addition to `None` = device default).
+pub const INPUT_SAMPLE_RATES: &[u32] = &[44_100, 48_000];
+
 /// Persistent service settings (`config.toml`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// PipeWire `node.name` of the selected microphone. `None` picks the
-    /// system default source (see `otozane_pipewire`).
+    /// PipeWire `node.name` or Core Audio device UID of the selected microphone.
+    /// `None` picks the system default source.
     pub input_device: Option<String>,
+    /// Preferred physical input sample rate in Hz (`None` uses the device's current rate).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_sample_rate: Option<u32>,
     pub processing_enabled: bool,
     pub stop_on_close: bool,
     pub active_profile: String,
@@ -217,6 +223,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             input_device: None,
+            input_sample_rate: None,
             processing_enabled: true,
             stop_on_close: false,
             active_profile: "Default".into(),
@@ -235,8 +242,11 @@ mod tests {
         let mut settings: Settings = toml::from_str("processing_enabled = false").unwrap();
         assert!(!settings.stop_on_close);
         assert!(!settings.processing_enabled);
+        assert_eq!(settings.input_sample_rate, None);
         settings.stop_on_close = true;
+        settings.input_sample_rate = Some(48_000);
         let saved = toml::to_string(&settings).unwrap();
+        assert!(saved.contains("input_sample_rate = 48000"), "{saved}");
         assert_eq!(toml::from_str::<Settings>(&saved).unwrap(), settings);
     }
 
@@ -264,6 +274,7 @@ mod tests {
             version: String::new(),
             capture: crate::protocol::CaptureState::Starting,
             input_device: None,
+            input_sample_rate: None,
             devices: Vec::new(),
             virtual_source_ready: false,
             processing_enabled: true,

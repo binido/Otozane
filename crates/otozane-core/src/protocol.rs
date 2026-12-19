@@ -17,6 +17,10 @@ pub enum Request {
     SetInput {
         device: Option<String>,
     },
+    /// Preferred physical input sample rate in Hz (`None` uses the device's current rate).
+    SetInputSampleRate {
+        sample_rate: Option<u32>,
+    },
     SetProcessing {
         enabled: bool,
     },
@@ -143,6 +147,9 @@ pub enum CaptureState {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostics {
     pub sample_rate: u32,
+    /// Active input capture sample rate in Hz (`0` when not capturing).
+    #[serde(default)]
+    pub capture_sample_rate: u32,
     pub channels: u32,
     pub chain_latency_frames: u32,
     pub capture_quantum: u32,
@@ -169,6 +176,9 @@ pub struct Status {
     pub capture: CaptureState,
     /// Configured input (`None` = automatic).
     pub input_device: Option<String>,
+    /// Configured preferred physical input sample rate (`None` = automatic).
+    #[serde(default)]
+    pub input_sample_rate: Option<u32>,
     pub devices: Vec<DeviceInfo>,
     pub virtual_source_ready: bool,
     pub processing_enabled: bool,
@@ -271,5 +281,11 @@ mod tests {
         assert_eq!(serde_json::from_str::<Request>(&s).unwrap(), r);
         let ok = serde_json::to_string(&Response::Ok).unwrap();
         assert_eq!(ok, r#"{"type":"ok"}"#);
+
+        for sample_rate in [None, Some(44_100), Some(48_000)] {
+            let req = Request::SetInputSampleRate { sample_rate };
+            let json = serde_json::to_string(&req).unwrap();
+            assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+        }
     }
 }

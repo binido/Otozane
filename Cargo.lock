@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "otozane-core"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "libloading 0.8.9",
  "rtrb",
@@ -3168,18 +3168,20 @@ dependencies = [
 
 [[package]]
 name = "otozane-coreaudio"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "cpal",
+ "objc2 0.6.5",
  "objc2-core-audio",
  "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
  "otozane-core",
  "rtrb",
 ]
 
 [[package]]
 name = "otozane-pipewire"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "otozane-core",
  "pipewire",
@@ -3189,7 +3191,7 @@ dependencies = [
 
 [[package]]
 name = "otozane-plugins"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "clap-sys",
  "cmake",
@@ -3203,7 +3205,7 @@ dependencies = [
 
 [[package]]
 name = "otozane-service"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "otozane-core",
  "otozane-coreaudio",
@@ -3216,7 +3218,7 @@ dependencies = [
 
 [[package]]
 name = "otozane-ui"
-version = "0.8.0"
+version = "0.8.1"
 dependencies = [
  "eframe",
  "egui",
