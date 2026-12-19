@@ -46,6 +46,15 @@ AudioStreamBasicDescription Float32Format()
 class Loopback : public aspl::ControlRequestHandler, public aspl::IORequestHandler
 {
 public:
+    OSStatus OnStartIO() override
+    {
+        // A new I/O epoch rebases the device clock; drop any prior run so
+        // early reads or writes cannot overlap stale frames from a short run.
+        writeEnd_.store(-1, std::memory_order_release);
+        runStart_.store(0, std::memory_order_release);
+        return kAudioHardwareNoError;
+    }
+
     void OnWriteClientOutput(const std::shared_ptr<aspl::Client>& client,
         const std::shared_ptr<aspl::Stream>&,
         Float64,

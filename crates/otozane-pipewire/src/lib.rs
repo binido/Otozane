@@ -155,6 +155,10 @@ impl Backend {
                     };
                     // Lost the PipeWire connection (e.g. daemon restart); retry
                     // with clean devices, but keep the failure reason visible.
+                    shared
+                        .counters
+                        .capture_sample_rate
+                        .store(0, Ordering::Relaxed);
                     {
                         let mut st = shared.status.lock().unwrap();
                         st.virtual_source_ready = false;
@@ -232,6 +236,11 @@ struct Shared {
 
 impl Shared {
     fn set_capture(&self, state: CaptureState) {
+        if !matches!(state, CaptureState::Running(_)) {
+            self.counters
+                .capture_sample_rate
+                .store(0, Ordering::Relaxed);
+        }
         self.status.lock().unwrap().capture = state;
     }
 }
