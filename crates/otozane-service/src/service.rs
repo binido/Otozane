@@ -307,6 +307,18 @@ impl Service {
                 self.dirty_settings = true;
                 Response::Ok
             }
+            Request::SetInputSampleRate { sample_rate } => {
+                if let Some(rate) = sample_rate
+                    && !otozane_core::config::INPUT_SAMPLE_RATES.contains(&rate)
+                {
+                    return err("input sample rate must be 44100 or 48000 Hz");
+                }
+                #[cfg(target_os = "macos")]
+                self.backend.set_input_sample_rate(sample_rate);
+                self.settings.input_sample_rate = sample_rate;
+                self.dirty_settings = true;
+                Response::Ok
+            }
             Request::SetProcessing { enabled } => {
                 self.ctl
                     .shared
@@ -552,6 +564,7 @@ impl Service {
             version: env!("CARGO_PKG_VERSION").into(),
             capture,
             input_device: self.settings.input_device.clone(),
+            input_sample_rate: self.settings.input_sample_rate,
             devices: st
                 .devices
                 .into_iter()
@@ -574,6 +587,7 @@ impl Service {
             active_profile: self.settings.active_profile.clone(),
             diagnostics: Diagnostics {
                 sample_rate: otozane_core::SAMPLE_RATE,
+                capture_sample_rate: c.capture_sample_rate.load(Ordering::Relaxed),
                 channels: self.settings.channels,
                 chain_latency_frames: shared.latency_frames.load(Ordering::Relaxed),
                 capture_quantum: c.capture_quantum.load(Ordering::Relaxed),

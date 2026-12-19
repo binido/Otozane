@@ -722,6 +722,9 @@ fn create_capture(
             counters
                 .capture_quantum
                 .store(frames as u32, Ordering::Relaxed);
+            counters
+                .capture_sample_rate
+                .store(SAMPLE_RATE, Ordering::Relaxed);
             let Ok(mut rt) = rt.try_lock() else { return };
             rt.engine.process_interleaved(samples, channels);
             counters.capture_cycles.fetch_add(1, Ordering::Relaxed);

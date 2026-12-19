@@ -1130,18 +1130,58 @@ impl App {
         card(ui, |ui| {
             self.device_row(ui, &st);
             widgets::divider(ui);
-            let rate = format!("{} kHz", st.diagnostics.sample_rate as f32 / 1000.0);
+            let rate = format_rate_khz(st.diagnostics.sample_rate);
             row(ui, "Format", Some(&rate), |ui| {
                 let mut channels = st.diagnostics.channels;
                 if widgets::segmented(ui, &mut channels, &[(1, "Mono"), (2, "Stereo")]) {
                     self.send(Request::SetChannels { channels });
                 }
             });
+            #[cfg(target_os = "macos")]
+            {
+                widgets::divider(ui);
+                let active_rate = st.diagnostics.capture_sample_rate;
+                let sub = if active_rate == 0 {
+                    "48 kHz matches Otozane Microphone and avoids resampling".to_string()
+                } else if active_rate == st.diagnostics.sample_rate {
+                    format!(
+                        "Active: {} (matches Otozane Microphone)",
+                        format_rate_khz(active_rate)
+                    )
+                } else {
+                    format!(
+                        "Active: {} (resampled to {})",
+                        format_rate_khz(active_rate),
+                        format_rate_khz(st.diagnostics.sample_rate)
+                    )
+                };
+                row(ui, "Input sample rate", Some(&sub), |ui| {
+                    let mut selected = st.input_sample_rate;
+                    if widgets::segmented(
+                        ui,
+                        &mut selected,
+                        &[
+                            (None, "Auto"),
+                            (Some(44_100), "44.1 kHz"),
+                            (Some(48_000), "48 kHz"),
+                        ],
+                    ) {
+                        self.send(Request::SetInputSampleRate {
+                            sample_rate: selected,
+                        });
+                    }
+                });
+            }
         });
         section(ui, "Diagnostics");
         card(ui, |ui| {
             let d = &st.diagnostics;
             let ms = |f: u32| f as f32 * 1000.0 / d.sample_rate.max(1) as f32;
+            let capture_rate = if d.capture_sample_rate > 0 {
+                format_rate_khz(d.capture_sample_rate)
+            } else {
+                "\u{2014}".into()
+            };
             let items = [
                 (
                     "Estimated latency",
@@ -1159,6 +1199,7 @@ impl App {
                     "Capture quantum",
                     format!("{:.1} ms · {} fr", ms(d.capture_quantum), d.capture_quantum),
                 ),
+                ("Capture rate", capture_rate),
                 ("Output quantum", format!("{} fr", d.playback_quantum)),
                 ("Queued output", format!("{} fr", d.ring_fill_frames)),
                 ("Underruns", format!("{} fr", d.underrun_frames)),
@@ -1385,6 +1426,16 @@ fn unique_name(taken: &[String], base: &str) -> String {
         .unwrap()
 }
 
+fn format_rate_khz(hz: u32) -> String {
+    if hz.is_multiple_of(1000) {
+        format!("{} kHz", hz / 1000)
+    } else if hz.is_multiple_of(100) {
+        format!("{:.1} kHz", hz as f32 / 1000.0)
+    } else {
+        format!("{hz} Hz")
+    }
+}
+
 fn device_label(st: &Status, name: Option<&str>) -> String {
     let Some(name) = name else {
         return String::new();
@@ -1573,6 +1624,14 @@ fn dev_screenshot(ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn format_rate_khz_formats_standard_rates() {
+        assert_eq!(format_rate_khz(48_000), "48 kHz");
+        assert_eq!(format_rate_khz(44_100), "44.1 kHz");
+        assert_eq!(format_rate_khz(16_000), "16 kHz");
+        assert_eq!(format_rate_khz(44_056), "44056 Hz");
+    }
 
     #[test]
     fn preset_names_do_not_collide_by_case() {
