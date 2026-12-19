@@ -15,8 +15,14 @@ namespace {
 
 constexpr UInt32 SampleRate = 48000;
 constexpr UInt32 Channels = 2;
+// Small safety margin (~1.3 ms at 48 kHz) around the device "now" cursor so
+// Core Audio aggregate devices (e.g. WebRTC VPAU) do not trip safety violations.
+constexpr UInt32 SafetyOffsetFrames = 64;
 // Power of two, about 0.7 s at 48 kHz.
 constexpr SInt64 RingFrames = 32768;
+// Short write gaps (up to ~85 ms) are zero-filled in place so readers keep
+// valid frames before the gap; larger gaps or clock resets start a new run.
+constexpr SInt64 MaxZeroFillGap = 4096;
 // Clients that may write. otozaned carries its bundle id in an embedded Info.plist.
 constexpr const char* WriterBundleID = "io.github.binido.otozane.service";
 
@@ -52,15 +58,31 @@ public:
             return;
         }
         const SInt64 start = std::llround(timestamp);
-        // A gap in the writes starts a new run. Frames before it are stale.
-        if (start != writeEnd_.load(std::memory_order_relaxed)) {
-            runStart_.store(start, std::memory_order_relaxed);
+        const SInt64 prevEnd = writeEnd_.load(std::memory_order_relaxed);
+        const SInt64 end = start + static_cast<SInt64>(frameCount);
+        const SInt64 count = static_cast<SInt64>(frameCount);
+        if (prevEnd < 0 || start < prevEnd - count || start - prevEnd > MaxZeroFillGap) {
+            // First write, clock reset, or a long stop/restart gap: start a new run.
+            // Pull writeEnd_ back before writing on a backward jump so concurrent
+            // readers do not read old-epoch slots while new frames are copied.
+            if (start < prevEnd) {
+                writeEnd_.store(start, std::memory_order_release);
+            }
+            runStart_.store(start, std::memory_order_release);
+        } else if (start > prevEnd) {
+            // Short gap (missed cycle or rounding jitter): silence only the missing
+            // range so readers still get valid frames written before prevEnd.
+            for (SInt64 t = prevEnd; t < start; t++) {
+                std::memset(&ring_[(t & (RingFrames - 1)) * Channels],
+                    0,
+                    Channels * sizeof(Float32));
+            }
         }
         for (UInt32 i = 0; i < frameCount; i++) {
             Float32* dst = &ring_[((start + i) & (RingFrames - 1)) * Channels];
             std::memcpy(dst, &frames[i * Channels], Channels * sizeof(Float32));
         }
-        writeEnd_.store(start + frameCount, std::memory_order_release);
+        writeEnd_.store(end, std::memory_order_release);
     }
 
     void OnReadClientInput(const std::shared_ptr<aspl::Client>&,
@@ -74,7 +96,7 @@ public:
         const UInt32 frameCount = bytesCount / (Channels * sizeof(Float32));
         const SInt64 start = std::llround(timestamp);
         const SInt64 end = writeEnd_.load(std::memory_order_acquire);
-        const SInt64 run = runStart_.load(std::memory_order_relaxed);
+        const SInt64 run = runStart_.load(std::memory_order_acquire);
         for (UInt32 i = 0; i < frameCount; i++) {
             const SInt64 t = start + i;
             // Only frames of the current run that the ring still holds.
@@ -135,6 +157,7 @@ std::shared_ptr<aspl::Driver> CreateDriver()
     params.ModelUID = "OtozaneMicrophone_ModelUID";
     params.SampleRate = SampleRate;
     params.ChannelCount = Channels;
+    params.SafetyOffset = SafetyOffsetFrames;
     // Per-client writes, so the writer can be checked.
     params.EnableMixing = false;
 
