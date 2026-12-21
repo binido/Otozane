@@ -65,7 +65,7 @@ fn dpf_vst3_preserves_stereo_and_restores_parameter_state() {
         assert!(right.iter().all(|&sample| sample == -0.25));
     }
 
-    let state = instance.control.save_state().unwrap();
+    let state = instance.control.save_state().unwrap().unwrap();
     drop(instance);
     let restored = instantiate(&plugin, Some(&state), 48_000.0, 2, 1024).unwrap();
     assert_eq!(restored.values[switch], 1.0);

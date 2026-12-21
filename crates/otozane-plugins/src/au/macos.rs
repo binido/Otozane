@@ -24,6 +24,7 @@ const K_AUDIO_UNIT_SCOPE_INPUT: u32 = 1;
 const K_AUDIO_UNIT_SCOPE_OUTPUT: u32 = 2;
 
 const K_AUDIO_UNIT_PROPERTY_CLASS_INFO: u32 = 0;
+const K_AUDIO_UNIT_ERR_INVALID_PROPERTY: i32 = -10879;
 const K_AUDIO_UNIT_PROPERTY_PARAMETER_LIST: u32 = 3;
 const K_AUDIO_UNIT_PROPERTY_PARAMETER_INFO: u32 = 4;
 const K_AUDIO_UNIT_PROPERTY_STREAM_FORMAT: u32 = 8;
@@ -458,7 +459,7 @@ impl PluginControl for AuControl {
         }
     }
 
-    fn save_state(&self) -> Result<Vec<u8>, String> {
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
         let mut plist: CFPropertyListRef = null();
         let mut size = std::mem::size_of::<CFPropertyListRef>() as u32;
         // SAFETY: `self.lease.unit` is initialized and `plist` receives a +1 CFPropertyListRef.
@@ -472,6 +473,9 @@ impl PluginControl for AuControl {
                 &mut size,
             )
         };
+        if status == K_AUDIO_UNIT_ERR_INVALID_PROPERTY {
+            return Ok(None);
+        }
         if status != 0 || plist.is_null() {
             return Err(format!("Audio Unit failed to read ClassInfo ({status})"));
         }
@@ -508,7 +512,7 @@ impl PluginControl for AuControl {
             CFRelease(data);
             out
         };
-        Ok(bytes)
+        Ok(Some(bytes))
     }
 
     fn runtime_error(&self) -> Option<&'static str> {

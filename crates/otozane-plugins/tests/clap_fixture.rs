@@ -74,7 +74,7 @@ fn parameters_keep_stereo_channels_and_restore_state() {
         assert!(left.iter().all(|&sample| sample == 0.125));
         assert!(right.iter().all(|&sample| sample == -0.25));
     }
-    let state = instance.control.save_state().unwrap();
+    let state = instance.control.save_state().unwrap().unwrap();
     assert!(!state.is_empty());
     drop(instance);
     let restored = instantiate(&plugin, Some(&state), 48_000.0, 2, 1024).unwrap();

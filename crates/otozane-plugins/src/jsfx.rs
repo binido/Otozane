@@ -561,7 +561,7 @@ mod imp {
         /// The processor applies values from the chain; nothing to mirror.
         fn set_value(&self, _index: usize, _value: f32) {}
 
-        fn save_state(&self) -> Result<Vec<u8>, String> {
+        fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
             let fx = self.fx.lock().unwrap();
             let s = unsafe { ffi::ysfx_save_state(fx.0) };
             if s.is_null() {
@@ -585,7 +585,7 @@ mod imp {
                 })
             };
             unsafe { ffi::ysfx_state_free(s) };
-            Ok(out)
+            Ok(Some(out))
         }
 
         fn needs_restart(&self) -> bool {

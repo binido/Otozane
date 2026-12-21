@@ -980,7 +980,7 @@ impl PluginControl for Vst3Control {
         }
     }
 
-    fn save_state(&self) -> Result<Vec<u8>, String> {
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
         let comp = MemStream::new(Vec::new());
         if unsafe { self.inner.component.getState(stream_ptr(&comp)) } != kResultOk {
             return Err("plugin could not save its state".into());
@@ -993,7 +993,7 @@ impl PluginControl for Vst3Control {
         let mut out = (comp.len() as u32).to_le_bytes().to_vec();
         out.extend_from_slice(&comp);
         out.extend_from_slice(&ctl);
-        Ok(out)
+        Ok(Some(out))
     }
 
     fn needs_restart(&self) -> bool {
