@@ -121,7 +121,7 @@ fn scan_dirs_isolates_malformed_lv2_bundles_and_returns_valid_plugins() {
 
     let scanner = Path::new(env!("CARGO_BIN_EXE_otozaned"));
     let list =
-        otozane_plugins::scan_dirs(&[], &[], &[plugins_dir], &[], scanner, || false).unwrap();
+        otozane_plugins::scan_dirs(&[], &[], &[plugins_dir], &[], &[], scanner, || false).unwrap();
 
     assert_eq!(list.plugins.len(), 1, "plugins: {:?}", list.plugins);
     assert_eq!(list.plugins[0].plugin.format, PluginFormat::Lv2);

@@ -17,7 +17,7 @@ use std::time::Duration;
 /// swapping the chain. A capture callback may carry a full 1024-frame block
 /// (21.3 ms at 48 kHz), so the previous 15 ms could swap before the fade ran.
 const FADE_OUT_WAIT: Duration = Duration::from_millis(25);
-pub(crate) const PLUGIN_CACHE_FILE: &str = "plugins-v3.json";
+pub(crate) const PLUGIN_CACHE_FILE: &str = "plugins-v4.json";
 
 pub struct Service {
     pub ctl: Controller,
@@ -499,6 +499,7 @@ impl Service {
         let dirs = otozane_plugins::search_dirs(&self.settings.plugin_dirs);
         let clap_dirs = otozane_plugins::clap::default_dirs();
         let lv2_dirs = otozane_plugins::lv2::default_dirs();
+        let ladspa_dirs = otozane_plugins::ladspa::search_dirs(&self.settings.plugin_dirs);
         let au_components = otozane_plugins::au::enumerate_components();
         let cache = self.store.dir().join(PLUGIN_CACHE_FILE);
         let cancel = Arc::new(AtomicBool::new(false));
@@ -509,6 +510,7 @@ impl Service {
                 &dirs,
                 &clap_dirs,
                 &lv2_dirs,
+                &ladspa_dirs,
                 &au_components,
                 &exe,
                 || cancelled.load(Ordering::Relaxed),

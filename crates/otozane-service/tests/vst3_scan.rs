@@ -130,7 +130,7 @@ fn scan_isolates_crashing_foreign_and_invalid_bundles() {
 
     let scanner = Path::new(env!("CARGO_BIN_EXE_otozaned"));
     let list =
-        otozane_plugins::scan_dirs(&[plugins_dir], &[], &[], &[], scanner, || false).unwrap();
+        otozane_plugins::scan_dirs(&[plugins_dir], &[], &[], &[], &[], scanner, || false).unwrap();
 
     assert_eq!(
         list.plugins.len(),
