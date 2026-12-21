@@ -19,9 +19,86 @@ use std::time::Duration;
 const FADE_OUT_WAIT: Duration = Duration::from_millis(25);
 pub(crate) const PLUGIN_CACHE_FILE: &str = "plugins-v4.json";
 
+enum ServiceBackend {
+    Live(Backend),
+    #[cfg(test)]
+    Stub {
+        status: Arc<Mutex<otozane_core::backend::Status>>,
+        counters: Arc<otozane_core::backend::Counters>,
+    },
+}
+
+impl ServiceBackend {
+    fn status(&self) -> otozane_core::backend::Status {
+        match self {
+            Self::Live(b) => b.status.lock().unwrap().clone(),
+            #[cfg(test)]
+            Self::Stub { status, .. } => status.lock().unwrap().clone(),
+        }
+    }
+
+    fn counters(&self) -> &otozane_core::backend::Counters {
+        match self {
+            Self::Live(b) => &b.counters,
+            #[cfg(test)]
+            Self::Stub { counters, .. } => counters,
+        }
+    }
+
+    fn set_input(&self, input: Option<String>) {
+        match self {
+            Self::Live(b) => b.set_input(input),
+            #[cfg(test)]
+            Self::Stub { .. } => {}
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn set_input_sample_rate(&self, sample_rate: Option<u32>) {
+        match self {
+            Self::Live(b) => b.set_input_sample_rate(sample_rate),
+            #[cfg(test)]
+            Self::Stub { .. } => {
+                let _ = sample_rate;
+            }
+        }
+    }
+
+    fn set_muted(&self, muted: bool) {
+        match self {
+            Self::Live(b) => b.set_muted(muted),
+            #[cfg(test)]
+            Self::Stub { .. } => {
+                let _ = muted;
+            }
+        }
+    }
+
+    fn set_monitor(&self, on: bool) {
+        match self {
+            Self::Live(b) => b.set_monitor(on),
+            #[cfg(test)]
+            Self::Stub { .. } => {
+                let _ = on;
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn set_channels(&self, channels: usize) {
+        match self {
+            Self::Live(b) => b.set_channels(channels),
+            #[cfg(test)]
+            Self::Stub { .. } => {
+                let _ = channels;
+            }
+        }
+    }
+}
+
 pub struct Service {
     pub ctl: Controller,
-    pub backend: Backend,
+    backend: ServiceBackend,
     pub store: Store,
     pub settings: Settings,
     pub chain: Vec<EffectConfig>,
@@ -73,12 +150,33 @@ impl Service {
         };
         Self {
             ctl,
-            backend,
+            backend: ServiceBackend::Live(backend),
             store,
             settings,
             chain: Vec::new(),
             plugins: HashMap::new(),
             scan: Arc::new(Mutex::new(scan)),
+            scan_thread: None,
+            dirty_settings: false,
+            muted: false,
+            monitoring: false,
+            dirty_profile: false,
+        }
+    }
+
+    #[cfg(test)]
+    fn new_headless(ctl: Controller, store: Store, settings: Settings) -> Self {
+        Self {
+            ctl,
+            backend: ServiceBackend::Stub {
+                status: Arc::new(Mutex::new(otozane_core::backend::Status::default())),
+                counters: Arc::new(otozane_core::backend::Counters::default()),
+            },
+            store,
+            settings,
+            chain: Vec::new(),
+            plugins: HashMap::new(),
+            scan: Arc::new(Mutex::new(PluginList::default())),
             scan_thread: None,
             dirty_settings: false,
             muted: false,
@@ -134,14 +232,21 @@ impl Service {
         result
     }
 
-    /// Copies each plugin's current state into the chain configuration.
-    /// Returns the first failure; a failed plugin keeps its previous state.
+    /// Copies each loaded plugin's current state into the chain configuration.
+    /// Unavailable slots are not in `self.plugins`, so their saved `state` and
+    /// `params` remain untouched. Returns the first failure; a failed save keeps
+    /// the slot's previous state.
     fn capture_plugin_states(&mut self) -> Result<(), String> {
         let mut result = Ok(());
         for e in &mut self.chain {
+            if e.kind != EffectKind::Plugin {
+                continue;
+            }
             if let Some(c) = self.plugins.get(&e.id) {
                 match c.save_state() {
-                    Ok(b) => e.state = Some(otozane_plugins::encode_state(&b)),
+                    Ok(b) => {
+                        e.state = (!b.is_empty()).then(|| otozane_plugins::encode_state(&b));
+                    }
                     Err(err) => {
                         let msg = format!("{}: {err}", e.display_name());
                         eprintln!("{msg}");
@@ -191,6 +296,30 @@ impl Service {
         if !chain.iter().all(|e| ids.insert(e.id)) {
             return Err("effect ids must be unique".into());
         }
+        // When updating the live chain (e.g. reorder or editing another slot),
+        // preserve saved opaque state and unavailable plugin parameters if a
+        // client omitted them on an unchanged plugin slot.
+        if !fresh_plugins {
+            for cfg in &mut chain {
+                if cfg.kind != EffectKind::Plugin {
+                    continue;
+                }
+                if let Some(old) = self
+                    .chain
+                    .iter()
+                    .find(|o| o.id == cfg.id && o.kind == cfg.kind && o.plugin == cfg.plugin)
+                {
+                    if cfg.state.is_none() && old.state.is_some() {
+                        cfg.state = old.state.clone();
+                    }
+                    if !self.plugins.contains_key(&cfg.id) {
+                        for (k, &v) in &old.params {
+                            cfg.params.entry(k.clone()).or_insert(v);
+                        }
+                    }
+                }
+            }
+        }
         // Fade out effects that are about to be removed so removal does not click.
         let mut faded = false;
         for old in &self.chain {
@@ -210,7 +339,14 @@ impl Service {
         let rebuild = channels != self.settings.channels as usize;
         let plugins = &mut self.plugins;
         let mut factory = |cfg: &EffectConfig| -> Result<External, String> {
-            let plugin = cfg.plugin.as_ref().ok_or("plugin entry without a plugin")?;
+            // Drop any prior control handle for this id before attempting to
+            // load, so a failure (including missing plugin metadata) can never
+            // leave a stale control attached to an unavailable slot.
+            plugins.remove(&cfg.id);
+            let plugin = cfg
+                .plugin
+                .as_ref()
+                .ok_or("plugin entry is missing plugin metadata")?;
             let state = cfg.state.as_deref().and_then(otozane_plugins::decode_state);
             let inst = match otozane_plugins::instantiate_with_params(
                 plugin,
@@ -222,10 +358,7 @@ impl Service {
             ) {
                 Ok(inst) => inst,
                 Err(e) => {
-                    // Do not keep a control from an earlier plugin that used
-                    // this id: its state does not belong to this entry.
-                    plugins.remove(&cfg.id);
-                    return Err(format!("{}: {e}", plugin.name));
+                    return Err(format!("{} ({}): {e}", plugin.name, plugin.format.name()));
                 }
             };
             plugins.insert(cfg.id, inst.control);
@@ -551,8 +684,8 @@ impl Service {
     }
 
     fn status(&self) -> protocol::Status {
-        let st = self.backend.status.lock().unwrap().clone();
-        let c = &self.backend.counters;
+        let st = self.backend.status();
+        let c = self.backend.counters();
         let shared = &self.ctl.shared;
         let capture = match st.capture {
             CaptureState::Starting => protocol::CaptureState::Starting,
@@ -616,6 +749,121 @@ impl Drop for Service {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use otozane_core::config::{PluginFormat, PluginRef};
+    use otozane_core::engine;
+    use std::collections::BTreeMap;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicU64;
+
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(tag: &str) -> Self {
+            static COUNTER: AtomicU64 = AtomicU64::new(0);
+            let n = COUNTER.fetch_add(1, Ordering::Relaxed);
+            let dir = std::env::temp_dir()
+                .join(format!("otozane-service-{tag}-{}-{n}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn headless_service(dir: &Path, channels: u32) -> (Service, engine::Engine) {
+        let store = Store::new(dir.to_path_buf());
+        let mut settings = store.load_settings();
+        settings.channels = channels;
+        let (ctl, eng) = engine::new(otozane_core::SAMPLE_RATE as f32, channels as usize);
+        ctl.shared
+            .processing_enabled
+            .store(settings.processing_enabled, Ordering::Relaxed);
+        (Service::new_headless(ctl, store, settings), eng)
+    }
+
+    fn gain_slot(id: u64, db: f32) -> EffectConfig {
+        let mut cfg = EffectConfig::new(id, EffectKind::Gain);
+        cfg.params.insert("gain".into(), db);
+        cfg
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn plugin_slot(
+        id: u64,
+        format: PluginFormat,
+        path: &str,
+        uid: &str,
+        name: &str,
+        vendor: &str,
+        enabled: bool,
+        params: &[(&str, f32)],
+        state: Option<&str>,
+    ) -> EffectConfig {
+        let mut cfg = EffectConfig::new_plugin(
+            id,
+            PluginRef {
+                format,
+                path: path.into(),
+                uid: uid.into(),
+                name: name.into(),
+                vendor: vendor.into(),
+            },
+        );
+        cfg.enabled = enabled;
+        cfg.params = params
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), *v))
+            .collect::<BTreeMap<_, _>>();
+        cfg.state = state.map(str::to_string);
+        cfg
+    }
+
+    fn get_status(svc: &mut Service) -> protocol::Status {
+        match svc.handle(Request::Status) {
+            Response::Status(st) => *st,
+            other => panic!("expected Status response, got {other:?}"),
+        }
+    }
+
+    fn get_profile(svc: &mut Service, name: &str) -> Profile {
+        match svc.handle(Request::GetProfile {
+            name: name.to_string(),
+        }) {
+            Response::Profile { profile, .. } => profile,
+            other => panic!("expected Profile response, got {other:?}"),
+        }
+    }
+
+    fn assert_ok(resp: Response) {
+        assert_eq!(resp, Response::Ok);
+    }
+
+    fn settle_interleaved(
+        eng: &mut engine::Engine,
+        channels: usize,
+        block: usize,
+        input: f32,
+    ) -> f32 {
+        // Run enough frames (~30 ms) for Gain's smoothing ramp to settle.
+        let mut out = 0.0;
+        let blocks = (1920 / block).max(3);
+        for _ in 0..blocks {
+            let mut buf = vec![input; block * channels];
+            eng.process_interleaved(&mut buf, channels);
+            assert!(buf.iter().all(|s| s.is_finite()));
+            out = *buf.last().unwrap();
+        }
+        out
+    }
 
     #[test]
     fn fade_out_wait_covers_a_full_audio_block() {
@@ -625,9 +873,8 @@ mod tests {
 
     #[test]
     fn free_profile_names_avoid_case_and_filesystem_collisions() {
-        let dir = std::env::temp_dir().join(format!("otozane-names-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        let store = Store::new(dir.clone());
+        let dir = TempDir::new("names");
+        let store = Store::new(dir.path().to_path_buf());
         store.save_profile("Stream", &Profile::default()).unwrap();
         assert_eq!(free_profile_name(&store, "stream"), "stream 2");
         assert_eq!(free_profile_name(&store, "Other"), "Other");
@@ -636,6 +883,584 @@ mod tests {
             store.save_profile("Ünicode", &Profile::default()).unwrap();
             assert_eq!(free_profile_name(&store, "ünicode"), "ünicode 2");
         }
-        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unavailable_slots_pass_audio_through_and_report_actionable_errors_across_all_formats() {
+        let dir = TempDir::new("all-formats-unavailable");
+        // Cross-OS VST3 fixture: a Linux bundle on macOS (or missing bundle on Linux).
+        let foreign_vst3 = dir.path().join("Foreign.vst3");
+        std::fs::create_dir_all(foreign_vst3.join("Contents/x86_64-linux")).unwrap();
+        std::fs::write(
+            foreign_vst3.join("Contents/x86_64-linux/Foreign.so"),
+            b"\x7fELF",
+        )
+        .unwrap();
+
+        let chain = vec![
+            gain_slot(1, 6.0),
+            plugin_slot(
+                2,
+                PluginFormat::Vst3,
+                "/nonexistent/otozane/Missing.vst3",
+                "0123456789ABCDEF0123456789ABCDEF",
+                "MissingVST3",
+                "VendorA",
+                true,
+                &[("0", 0.5)],
+                Some("deadbeef"),
+            ),
+            plugin_slot(
+                3,
+                PluginFormat::Vst3,
+                foreign_vst3.to_str().unwrap(),
+                "0123456789ABCDEF0123456789ABCDEF",
+                "ForeignVST3",
+                "VendorB",
+                true,
+                &[("1", 0.25)],
+                Some("cafebabe"),
+            ),
+            plugin_slot(
+                4,
+                PluginFormat::Clap,
+                "/nonexistent/otozane/Missing.clap",
+                "org.example.missing",
+                "MissingCLAP",
+                "VendorC",
+                true,
+                &[("42", 0.75)],
+                Some("01020304"),
+            ),
+            plugin_slot(
+                5,
+                PluginFormat::Au,
+                "",
+                "61756678:30303030:30303030",
+                "MissingAU",
+                "Apple",
+                true,
+                &[("0:0:0", 0.5)],
+                Some("05060708"),
+            ),
+            plugin_slot(
+                6,
+                PluginFormat::Lv2,
+                "/nonexistent/otozane/Missing.lv2",
+                "http://example.org/plugins/missing",
+                "MissingLV2",
+                "VendorD",
+                true,
+                &[("gain", 0.4)],
+                Some("090a0b0c"),
+            ),
+            plugin_slot(
+                7,
+                PluginFormat::Ladspa,
+                "/nonexistent/otozane/missing.so",
+                "999999",
+                "MissingLADSPA",
+                "VendorE",
+                true,
+                &[("0", 0.8)],
+                None,
+            ),
+            plugin_slot(
+                8,
+                PluginFormat::Jsfx,
+                "/nonexistent/otozane/missing.jsfx",
+                "",
+                "MissingJSFX",
+                "VendorF",
+                true,
+                &[("slider1", 0.1)],
+                Some("0d0e0f10"),
+            ),
+            gain_slot(9, 6.0),
+        ];
+
+        for channels in [1u32, 2u32] {
+            let (mut svc, mut eng) = headless_service(dir.path(), channels);
+            svc.apply_chain(chain.clone()).unwrap();
+            let status = get_status(&mut svc);
+            assert_eq!(status.chain, chain);
+            assert_eq!(status.effects.len(), chain.len());
+            assert!(status.effects[0].error.is_none());
+            assert!(status.effects[8].error.is_none());
+
+            // Check actionable error messages for every unavailable slot.
+            let err_at = |idx: usize| -> &str {
+                status.effects[idx]
+                    .error
+                    .as_deref()
+                    .unwrap_or_else(|| panic!("expected error at slot {idx}"))
+            };
+            assert!(err_at(1).contains("MissingVST3 (VST3)"));
+            assert!(err_at(1).contains("does not exist"));
+            assert!(err_at(2).contains("ForeignVST3 (VST3)"));
+            assert!(err_at(3).contains("MissingCLAP (CLAP)"));
+            assert!(err_at(3).contains("does not exist"));
+            assert!(err_at(4).contains("MissingAU (AU)"));
+            if cfg!(target_os = "macos") {
+                assert!(err_at(4).contains("not found in system registry"));
+            } else {
+                assert!(err_at(4).contains("only supported on macOS"));
+            }
+            assert!(err_at(5).contains("MissingLV2 (LV2)"));
+            assert!(err_at(5).contains("does not exist"));
+            assert!(err_at(6).contains("MissingLADSPA (LADSPA)"));
+            assert!(err_at(6).contains("does not exist"));
+            assert!(err_at(7).contains("MissingJSFX (JSFX)"));
+
+            // Unavailable slots reject SetParam without mutating saved params.
+            let resp = svc.handle(Request::SetParam {
+                id: 5,
+                key: "0:0:0".into(),
+                value: 0.9,
+            });
+            assert!(matches!(resp, Response::Error { .. }));
+            assert_eq!(svc.chain[4].params.get("0:0:0"), Some(&0.5));
+
+            // Upstream (+6 dB) and downstream (+6 dB) Gains still process audio (+12 dB = ~3.981x)
+            // while all seven unavailable slots act as transparent pass-throughs.
+            let expected = 0.1 * 10f32.powf(12.0 / 20.0);
+            for block in [1usize, 64, 480, 1024] {
+                let sample = settle_interleaved(&mut eng, channels as usize, block, 0.1);
+                assert!(
+                    (sample - expected).abs() < 0.01,
+                    "channels={channels} block={block}: got {sample}, expected {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn unavailable_slot_survives_save_restart_export_import_edits_and_restores_when_plugin_returns()
+    {
+        let dir = TempDir::new("full-lifecycle");
+        let jsfx_source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../otozane-plugins/tests/gain.jsfx");
+        let jsfx_target = dir.path().join("restored_gain.jsfx");
+        assert!(!jsfx_target.exists());
+
+        // Hex payload representing a saved JSFX state blob (slider1 = -60 dB).
+        let initial_jsfx_state = "01000000000000000000000000004ec0";
+        let jsfx_slot = plugin_slot(
+            2,
+            PluginFormat::Jsfx,
+            jsfx_target.to_str().unwrap(),
+            "",
+            "Restorable Gain",
+            "Otozane Test",
+            true,
+            &[("slider1", 0.0), ("extra_preserved_key", 0.42)],
+            Some(initial_jsfx_state),
+        );
+        let au_slot = plugin_slot(
+            3,
+            PluginFormat::Au,
+            "",
+            "61756678:30303030:30303030",
+            "CrossPlatformAU",
+            "Apple",
+            false,
+            &[("0:0:0", 0.5), ("0:0:1", 0.25)],
+            Some("deadbeefcafebabe"),
+        );
+
+        let initial_chain = vec![
+            gain_slot(1, 3.0),
+            jsfx_slot.clone(),
+            au_slot.clone(),
+            gain_slot(4, 3.0),
+        ];
+
+        // 1. Start service, apply chain with unavailable slots, verify pass-through audio + flush.
+        let (mut svc, mut eng) = headless_service(dir.path(), 1);
+        svc.apply_chain(initial_chain.clone()).unwrap();
+        let before_restore = settle_interleaved(&mut eng, 1, 480, 0.2);
+        let expected_6db = 0.2 * 10f32.powf(6.0 / 20.0);
+        assert!(
+            (before_restore - expected_6db).abs() < 0.01,
+            "got {before_restore}, expected {expected_6db}"
+        );
+        svc.flush().unwrap();
+
+        // 2. Edit another slot, toggle unavailable slots' enabled flags, and reorder them via
+        //    SetChain — even simulating a client that strips state/params on unchanged unavailable slots.
+        assert_ok(svc.handle(Request::SetParam {
+            id: 1,
+            key: "gain".into(),
+            value: 6.0,
+        }));
+        assert_ok(svc.handle(Request::SetEffectEnabled {
+            id: 2,
+            enabled: false,
+        }));
+        assert_ok(svc.handle(Request::SetEffectEnabled {
+            id: 2,
+            enabled: true,
+        }));
+        assert_ok(svc.handle(Request::SetEffectEnabled {
+            id: 3,
+            enabled: true,
+        }));
+        assert_ok(svc.handle(Request::SetEffectEnabled {
+            id: 3,
+            enabled: false,
+        }));
+
+        let mut stripped_jsfx = svc.chain[1].clone();
+        stripped_jsfx.state = None;
+        stripped_jsfx.params.clear();
+        let mut stripped_au = svc.chain[2].clone();
+        stripped_au.state = None;
+        stripped_au.params.clear();
+        let reordered_request = vec![
+            svc.chain[0].clone(),
+            stripped_au,
+            stripped_jsfx,
+            svc.chain[3].clone(),
+        ];
+        assert_ok(svc.handle(Request::SetChain {
+            chain: reordered_request,
+        }));
+        eng.pump();
+        svc.flush().unwrap();
+
+        // Verify service preserved params, state, plugin ref, position, and enabled flag.
+        assert_eq!(svc.chain[1], au_slot);
+        assert_eq!(svc.chain[2], jsfx_slot);
+
+        // 3. SaveProfileAs -> GetProfile (export to TOML) -> ImportProfile -> switch away & back.
+        assert_ok(svc.handle(Request::SaveProfileAs {
+            name: "WorkingCopy".into(),
+        }));
+        let exported = get_profile(&mut svc, "WorkingCopy");
+        let exported_toml = toml::to_string_pretty(&exported).unwrap();
+        let imported: Profile = toml::from_str(&exported_toml).unwrap();
+        assert_eq!(imported.chain[1], au_slot);
+        assert_eq!(imported.chain[2], jsfx_slot);
+
+        assert_ok(svc.handle(Request::ImportProfile {
+            name: "Imported".into(),
+            profile: imported,
+        }));
+        // Switch away to Default (a different profile) and back to Imported.
+        assert_ok(svc.handle(Request::LoadProfile {
+            name: "Default".into(),
+        }));
+        eng.pump();
+        assert_ok(svc.handle(Request::LoadProfile {
+            name: "Imported".into(),
+        }));
+        eng.pump();
+        svc.flush().unwrap();
+        assert_eq!(svc.chain[1], au_slot);
+        assert_eq!(svc.chain[2], jsfx_slot);
+        drop(svc);
+        drop(eng);
+
+        // 4. Simulate full service restart from the same Store.
+        let (mut svc, mut eng) = headless_service(dir.path(), 1);
+        assert_eq!(svc.settings.active_profile, "Imported");
+        let disk_profile = svc
+            .store
+            .load_profile(&svc.settings.active_profile)
+            .unwrap();
+        assert_eq!(disk_profile.chain[1], au_slot);
+        assert_eq!(disk_profile.chain[2], jsfx_slot);
+        svc.apply_chain(disk_profile.chain).unwrap();
+        eng.pump();
+        svc.flush().unwrap();
+        assert_eq!(svc.chain[1], au_slot);
+        assert_eq!(svc.chain[2], jsfx_slot);
+
+        // 5. Restore the JSFX script file on disk and reload the profile.
+        std::fs::copy(&jsfx_source, &jsfx_target).unwrap();
+        assert_ok(svc.handle(Request::LoadProfile {
+            name: "Imported".into(),
+        }));
+        eng.pump();
+
+        let status = get_status(&mut svc);
+        // AU slot stays unavailable and completely preserved.
+        assert!(status.effects[1].error.is_some());
+        assert_eq!(status.chain[1], au_slot);
+
+        if status.effects[2].error.is_none() {
+            // ysfx is compiled in: JSFX slot instantiated cleanly and restored slider1 = 0.0 (-60 dB)!
+            assert_eq!(status.chain[2].plugin, jsfx_slot.plugin);
+            assert_eq!(status.chain[2].params.get("slider1"), Some(&0.0));
+            assert_eq!(
+                status.chain[2].params.get("extra_preserved_key"),
+                Some(&0.42)
+            );
+            assert!(
+                status.effects[2]
+                    .values
+                    .first()
+                    .copied()
+                    .unwrap_or(1.0)
+                    .abs()
+                    < 1e-5
+            );
+            // Total gain: +6 dB (slot 1) - 60 dB (restored JSFX) + 3 dB (slot 4) = -51 dB.
+            let after_restore = settle_interleaved(&mut eng, 1, 480, 0.5);
+            let expected_restored = 0.5 * 10f32.powf(-51.0 / 20.0);
+            assert!(
+                (after_restore - expected_restored).abs() < 1e-4,
+                "restored JSFX did not apply preserved -60 dB: got {after_restore}, expected {expected_restored}"
+            );
+        } else {
+            // Built without ysfx: error is actionable and state/params remain untouched.
+            assert!(
+                status.effects[2]
+                    .error
+                    .as_deref()
+                    .unwrap()
+                    .contains("built without JSFX support")
+            );
+            assert_eq!(status.chain[2], jsfx_slot);
+        }
+    }
+
+    #[test]
+    fn malformed_plugin_slot_clears_stale_control_handle_and_preserves_state() {
+        let dir = TempDir::new("stale-handle");
+        let (mut svc, mut eng) = headless_service(dir.path(), 1);
+
+        // Start with a real working plugin on slot id 1 (JSFX when ysfx is available,
+        // otherwise built-in macOS AUDelay if on macOS).
+        let jsfx_source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../otozane-plugins/tests/gain.jsfx");
+        let working_slot = if cfg!(target_os = "macos") {
+            plugin_slot(
+                1,
+                PluginFormat::Au,
+                "",
+                "61756678:64656c79:6170706c",
+                "AUDelay",
+                "Apple",
+                true,
+                &[],
+                None,
+            )
+        } else {
+            plugin_slot(
+                1,
+                PluginFormat::Jsfx,
+                jsfx_source.to_str().unwrap(),
+                "",
+                "Test Gain",
+                "",
+                true,
+                &[],
+                None,
+            )
+        };
+        svc.apply_chain(vec![working_slot]).unwrap();
+        eng.pump();
+
+        // Replace slot id 1 with a malformed `kind = "plugin"` entry missing `plugin` metadata.
+        let malformed = EffectConfig {
+            id: 1,
+            kind: EffectKind::Plugin,
+            enabled: true,
+            params: BTreeMap::from([("keep".into(), 0.75)]),
+            plugin: None,
+            state: Some("feedface".into()),
+        };
+        assert_ok(svc.handle(Request::SetChain {
+            chain: vec![malformed.clone()],
+        }));
+        eng.pump();
+        svc.flush().unwrap();
+
+        let status = get_status(&mut svc);
+        assert!(
+            status.effects[0]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("missing plugin metadata")),
+            "unexpected error: {:?}",
+            status.effects[0].error
+        );
+        assert_eq!(svc.chain[0], malformed);
+        let active_name = svc.settings.active_profile.clone();
+        let exported = get_profile(&mut svc, &active_name);
+        assert_eq!(exported.chain[0], malformed);
+    }
+
+    #[test]
+    fn legacy_061_vst3_and_jsfx_profile_file_loads_saves_and_exports_losslessly() {
+        let dir = TempDir::new("legacy-061");
+        let jsfx_source =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../otozane-plugins/tests/gain.jsfx");
+        let profiles_dir = dir.path().join("profiles");
+        std::fs::create_dir_all(&profiles_dir).unwrap();
+
+        let legacy_toml = format!(
+            r#"
+[[chain]]
+id = 1
+kind = "gain"
+enabled = true
+
+[chain.params]
+gain = 2.0
+
+[[chain]]
+id = 2
+kind = "plugin"
+enabled = false
+state = "04000000deadbeefcafebabe"
+
+[chain.plugin]
+format = "vst3"
+path = "/nonexistent/legacy/LegacyComp.vst3"
+uid = "0123456789ABCDEF0123456789ABCDEF"
+name = "Legacy Comp"
+vendor = "Legacy DSP"
+
+[chain.params]
+"100" = 0.75
+"999" = 0.25
+
+[[chain]]
+id = 3
+kind = "plugin"
+enabled = true
+state = "01000000000000000000000000004ec0"
+
+[chain.plugin]
+format = "jsfx"
+path = "/nonexistent/legacy/missing.jsfx"
+uid = ""
+name = "Missing Legacy JSFX"
+
+[chain.params]
+slider1 = 0.2
+
+[[chain]]
+id = 4
+kind = "plugin"
+enabled = true
+
+[chain.plugin]
+format = "jsfx"
+path = "{}"
+uid = ""
+name = "Available Legacy JSFX"
+
+[chain.params]
+slider1 = 0.0
+"#,
+            jsfx_source.display()
+        );
+        std::fs::write(profiles_dir.join("Legacy061.toml"), &legacy_toml).unwrap();
+
+        let (mut svc, mut eng) = headless_service(dir.path(), 1);
+        assert_ok(svc.handle(Request::LoadProfile {
+            name: "Legacy061".into(),
+        }));
+        eng.pump();
+
+        let expected_vst3 = svc.chain[1].clone();
+        let expected_missing_jsfx = svc.chain[2].clone();
+
+        // Edit built-in Gain and save + export + reimport + restart.
+        assert_ok(svc.handle(Request::SetParam {
+            id: 1,
+            key: "gain".into(),
+            value: 4.0,
+        }));
+        svc.flush().unwrap();
+
+        let exported = get_profile(&mut svc, "Legacy061");
+        assert_eq!(exported.chain[1], expected_vst3);
+        assert_eq!(exported.chain[2], expected_missing_jsfx);
+        assert_eq!(exported.chain[3].params.get("slider1"), Some(&0.0));
+
+        assert_ok(svc.handle(Request::ImportProfile {
+            name: "Legacy061 Copy".into(),
+            profile: exported,
+        }));
+        drop(svc);
+        drop(eng);
+
+        // Restart service and verify disk + live state remain intact.
+        let (mut svc, mut eng) = headless_service(dir.path(), 1);
+        let reloaded = svc.store.load_profile("Legacy061 Copy").unwrap();
+        assert_eq!(reloaded.chain[1], expected_vst3);
+        assert_eq!(reloaded.chain[2], expected_missing_jsfx);
+        svc.apply_chain(reloaded.chain).unwrap();
+        eng.pump();
+        let status = get_status(&mut svc);
+        assert!(status.effects[1].error.is_some());
+        assert!(status.effects[2].error.is_some());
+        assert_eq!(status.chain[1], expected_vst3);
+        assert_eq!(status.chain[2], expected_missing_jsfx);
+    }
+
+    #[test]
+    fn channel_switch_and_ipc_json_preserve_unavailable_slots() {
+        let dir = TempDir::new("channels-ipc");
+        let missing_clap = plugin_slot(
+            2,
+            PluginFormat::Clap,
+            "/nonexistent/otozane/Missing.clap",
+            "org.example.missing",
+            "MissingCLAP",
+            "Vendor",
+            true,
+            &[("10", 0.6), ("99", 0.1)],
+            Some("aabbccdd"),
+        );
+        let chain = vec![gain_slot(1, 6.0), missing_clap.clone(), gain_slot(3, 0.0)];
+
+        let (mut svc, mut eng) = headless_service(dir.path(), 1);
+        // Round-trip Request::SetChain through JSON as the Unix socket does.
+        let req_json = serde_json::to_string(&Request::SetChain {
+            chain: chain.clone(),
+        })
+        .unwrap();
+        let req: Request = serde_json::from_str(&req_json).unwrap();
+        assert_ok(svc.handle(req));
+        eng.pump();
+
+        // Switch channels 1 -> 2 -> 1 while the unavailable plugin is in the chain.
+        assert_ok(svc.handle(Request::SetChannels { channels: 2 }));
+        eng.pump();
+        let stereo_out = settle_interleaved(&mut eng, 2, 480, 0.25);
+        assert!((stereo_out - 0.25 * 10f32.powf(6.0 / 20.0)).abs() < 0.01);
+        assert_eq!(svc.chain[1], missing_clap);
+
+        assert_ok(svc.handle(Request::SetChannels { channels: 1 }));
+        eng.pump();
+        svc.flush().unwrap();
+        assert_eq!(svc.chain[1], missing_clap);
+
+        // Round-trip Response::Status and Response::Profile through JSON.
+        let status_json = serde_json::to_string(&svc.handle(Request::Status)).unwrap();
+        let Response::Status(status) = serde_json::from_str(&status_json).unwrap() else {
+            panic!("expected Status");
+        };
+        assert_eq!(status.chain[1], missing_clap);
+        assert!(
+            status.effects[1]
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("MissingCLAP (CLAP)") && e.contains("does not exist"))
+        );
+
+        let profile_json = serde_json::to_string(&svc.handle(Request::GetProfile {
+            name: "Default".into(),
+        }))
+        .unwrap();
+        let Response::Profile { profile, .. } = serde_json::from_str(&profile_json).unwrap() else {
+            panic!("expected Profile");
+        };
+        assert_eq!(profile.chain[1], missing_clap);
     }
 }
