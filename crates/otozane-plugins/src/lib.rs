@@ -4,6 +4,7 @@
 pub mod au;
 pub mod clap;
 pub mod jsfx;
+pub mod ladspa;
 pub mod lv2;
 pub mod vst3;
 
@@ -77,6 +78,9 @@ pub fn instantiate_with_params(
         }
         PluginFormat::Lv2 => {
             lv2::instantiate(plugin, state, params, sample_rate, channels, max_block)
+        }
+        PluginFormat::Ladspa => {
+            ladspa::instantiate(plugin, state, params, sample_rate, channels, max_block)
         }
     }
 }

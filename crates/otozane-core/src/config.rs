@@ -32,6 +32,7 @@ pub enum PluginFormat {
     Clap,
     Au,
     Lv2,
+    Ladspa,
 }
 
 impl PluginFormat {
@@ -42,6 +43,7 @@ impl PluginFormat {
             PluginFormat::Clap => "CLAP",
             PluginFormat::Au => "AU",
             PluginFormat::Lv2 => "LV2",
+            PluginFormat::Ladspa => "LADSPA",
         }
     }
 }
@@ -389,6 +391,46 @@ vendor = "Example"
 
         let roundtrip = toml::to_string(&profile).unwrap();
         assert!(roundtrip.contains("format = \"lv2\""), "{roundtrip}");
+        assert_eq!(toml::from_str::<Profile>(&roundtrip).unwrap(), profile);
+
+        let json = serde_json::to_string(&profile).unwrap();
+        assert_eq!(serde_json::from_str::<Profile>(&json).unwrap(), profile);
+    }
+
+    #[test]
+    fn ladspa_profile_entry_roundtrips_cross_platform() {
+        let toml_entry = r#"
+[[chain]]
+id = 13
+kind = "plugin"
+enabled = true
+
+[chain.plugin]
+format = "ladspa"
+path = "/usr/lib/ladspa/amp.so"
+uid = "1048"
+name = "Simple Amplifier"
+vendor = "Richard Furse"
+
+[chain.params]
+"0" = 0.5
+"#;
+        let profile: Profile = toml::from_str(toml_entry).unwrap();
+        assert_eq!(profile.chain.len(), 1);
+        let slot = &profile.chain[0];
+        assert_eq!(slot.kind, EffectKind::Plugin);
+        let plugin = slot.plugin.as_ref().unwrap();
+        assert_eq!(plugin.format, PluginFormat::Ladspa);
+        assert_eq!(plugin.format.name(), "LADSPA");
+        assert_eq!(plugin.path, "/usr/lib/ladspa/amp.so");
+        assert_eq!(plugin.uid, "1048");
+        assert_eq!(plugin.name, "Simple Amplifier");
+        assert_eq!(plugin.vendor, "Richard Furse");
+        assert_eq!(slot.params.get("0"), Some(&0.5));
+        assert_eq!(slot.state, None);
+
+        let roundtrip = toml::to_string(&profile).unwrap();
+        assert!(roundtrip.contains("format = \"ladspa\""), "{roundtrip}");
         assert_eq!(toml::from_str::<Profile>(&roundtrip).unwrap(), profile);
 
         let json = serde_json::to_string(&profile).unwrap();
