@@ -17,6 +17,9 @@ pub const LV2_MINIMUM: &str = "http://lv2plug.in/ns/lv2core#minimum";
 pub const LV2_MAXIMUM: &str = "http://lv2plug.in/ns/lv2core#maximum";
 pub const LV2_AUDIO_PORT: &str = "http://lv2plug.in/ns/lv2core#AudioPort";
 pub const LV2_CONTROL_PORT: &str = "http://lv2plug.in/ns/lv2core#ControlPort";
+pub const LV2_CV_PORT: &str = "http://lv2plug.in/ns/lv2core#CVPort";
+pub const ATOM_PORT: &str = "http://lv2plug.in/ns/ext/atom#AtomPort";
+pub const EVENT_PORT: &str = "http://lv2plug.in/ns/ext/event#EventPort";
 pub const LV2_INPUT_PORT: &str = "http://lv2plug.in/ns/lv2core#InputPort";
 pub const LV2_OUTPUT_PORT: &str = "http://lv2plug.in/ns/lv2core#OutputPort";
 pub const LV2_CONNECTION_OPTIONAL: &str = "http://lv2plug.in/ns/lv2core#connectionOptional";
@@ -245,6 +248,53 @@ fn parse_plugin(
         return Err("lv2:binary escapes the bundle directory".into());
     }
 
+    // Exclude plugins without both audio input and audio output (for example MIDI-only
+    // processors or generators) before rejecting required event ports or features, while
+    // preserving diagnostics when an audio plugin declares an untyped/malformed required port.
+    let mut port_terms = Vec::new();
+    let mut seen_ports = HashSet::new();
+    let mut has_audio_input = false;
+    let mut has_audio_output = false;
+    let mut has_unrecognized_required_port = false;
+    for port_term in graph.objects(&subject, LV2_PORT) {
+        for item in graph.list_items(port_term) {
+            if seen_ports.insert(item) {
+                let mut is_audio = false;
+                let mut is_input = false;
+                let mut is_output = false;
+                let mut has_recognized_data_type = false;
+                for ty in graph.objects(item, RDF_TYPE) {
+                    match ty.as_iri() {
+                        Some(LV2_AUDIO_PORT) => {
+                            is_audio = true;
+                            has_recognized_data_type = true;
+                        }
+                        Some(LV2_INPUT_PORT) => is_input = true,
+                        Some(LV2_OUTPUT_PORT) => is_output = true,
+                        Some(LV2_CONTROL_PORT | LV2_CV_PORT | ATOM_PORT | EVENT_PORT) => {
+                            has_recognized_data_type = true;
+                        }
+                        _ => {}
+                    }
+                }
+                let is_optional = graph.has_triple(
+                    item,
+                    LV2_PORT_PROPERTY,
+                    &Term::Iri(LV2_CONNECTION_OPTIONAL.into()),
+                );
+                has_audio_input |= is_audio && is_input;
+                has_audio_output |= is_audio && is_output;
+                has_unrecognized_required_port |= !has_recognized_data_type && !is_optional;
+                port_terms.push(item);
+            }
+        }
+    }
+    if (!has_audio_input || !has_audio_output)
+        && !((has_audio_input || has_audio_output) && has_unrecognized_required_port)
+    {
+        return Ok(None);
+    }
+
     for feature in graph.objects(&subject, LV2_REQUIRED_FEATURE) {
         let feat_uri = feature
             .as_iri()
@@ -276,14 +326,9 @@ fn parse_plugin(
         &Term::Iri(STATE_INTERFACE_URI.into()),
     );
 
-    let mut ports = Vec::new();
-    let mut seen_ports = HashSet::new();
-    for port_term in graph.objects(&subject, LV2_PORT) {
-        for item in graph.list_items(port_term) {
-            if seen_ports.insert(item) {
-                ports.push(parse_port(graph, item)?);
-            }
-        }
+    let mut ports = Vec::with_capacity(port_terms.len());
+    for item in port_terms {
+        ports.push(parse_port(graph, item)?);
     }
 
     ports.sort_by_key(|p| p.index);
@@ -705,5 +750,101 @@ mod tests {
         );
         let err = load_bundle(&dir.path().join("test.lv2")).unwrap_err();
         assert!(err.contains("non-contiguous LV2 port index"), "{err}");
+    }
+
+    #[test]
+    fn excludes_midi_only_and_generator_plugins_with_required_atom_ports() {
+        let dir = write_bundle(
+            r#"
+@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
+@prefix atom: <http://lv2plug.in/ns/ext/atom#> .
+@prefix work: <http://lv2plug.in/ns/ext/worker#> .
+
+<http://example.org/midi-through>
+    a lv2:Plugin ;
+    lv2:binary <test.so> ;
+    lv2:port [
+        a lv2:InputPort , atom:AtomPort ;
+        lv2:index 0 ;
+        lv2:symbol "events_in" ;
+    ] , [
+        a lv2:OutputPort , atom:AtomPort ;
+        lv2:index 1 ;
+        lv2:symbol "events_out" ;
+    ] .
+
+<http://example.org/synth-without-instrument-type>
+    a lv2:Plugin ;
+    lv2:binary <test.so> ;
+    lv2:requiredFeature work:schedule ;
+    lv2:port [
+        a lv2:OutputPort , lv2:AudioPort ;
+        lv2:index 0 ;
+        lv2:symbol "out" ;
+    ] , [
+        a lv2:InputPort , atom:AtomPort ;
+        lv2:index 1 ;
+        lv2:symbol "midi_in" ;
+    ] .
+"#,
+            None,
+        );
+        let plugins = load_bundle(&dir.path().join("test.lv2")).unwrap();
+        assert!(plugins.is_empty(), "expected empty, got {plugins:?}");
+    }
+
+    #[test]
+    fn still_rejects_audio_effect_with_required_unsupported_port_type() {
+        let dir = write_bundle(
+            r#"
+@prefix lv2:  <http://lv2plug.in/ns/lv2core#> .
+@prefix atom: <http://lv2plug.in/ns/ext/atom#> .
+
+<http://example.org/audio-with-required-midi>
+    a lv2:Plugin ;
+    lv2:binary <test.so> ;
+    lv2:port [
+        a lv2:AudioPort , lv2:InputPort ;
+        lv2:index 0 ;
+        lv2:symbol "in" ;
+    ] , [
+        a lv2:AudioPort , lv2:OutputPort ;
+        lv2:index 1 ;
+        lv2:symbol "out" ;
+    ] , [
+        a atom:AtomPort , lv2:InputPort ;
+        lv2:index 2 ;
+        lv2:symbol "events_in" ;
+    ] .
+"#,
+            None,
+        );
+        let err = load_bundle(&dir.path().join("test.lv2")).unwrap_err();
+        assert!(err.contains("unsupported required port type"), "{err}");
+    }
+
+    #[test]
+    fn preserves_diagnostic_for_audio_plugin_with_untyped_output_port() {
+        let dir = write_bundle(
+            r#"
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+
+<http://example.org/malformed-audio-out>
+    a lv2:Plugin ;
+    lv2:binary <test.so> ;
+    lv2:port [
+        a lv2:AudioPort , lv2:InputPort ;
+        lv2:index 0 ;
+        lv2:symbol "in" ;
+    ] , [
+        a lv2:OutputPort ;
+        lv2:index 1 ;
+        lv2:symbol "out" ;
+    ] .
+"#,
+            None,
+        );
+        let err = load_bundle(&dir.path().join("test.lv2")).unwrap_err();
+        assert!(err.contains("unsupported required port type"), "{err}");
     }
 }
