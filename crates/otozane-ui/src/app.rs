@@ -200,6 +200,67 @@ impl App {
         self.status.as_ref()
     }
 
+    #[cfg(test)]
+    pub(crate) fn for_test(status: Status) -> (Self, std::sync::mpsc::Receiver<Request>) {
+        struct NoopBackend;
+        impl update::Backend for NoopBackend {
+            fn check(&mut self) -> Result<Option<update::Release>, String> {
+                Ok(None)
+            }
+            fn stage(&mut self, _: &update::Release) -> Result<(), String> {
+                Ok(())
+            }
+            fn apply(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+            fn discard(&mut self) {}
+            fn restart(&mut self) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        let (client, requests) = ServiceClient::disconnected_with_requests();
+        let chain = status.chain.clone();
+        client.state.lock().unwrap().status = Some(status.clone());
+        let updater =
+            update::Updater::spawn(Box::new(NoopBackend), update::Prefs::default(), |_| {});
+        let app = App {
+            client,
+            update_state: updater.snapshot(),
+            updates: updater,
+            seen_release: None,
+            #[cfg(target_os = "macos")]
+            driver_needs_reinstall: false,
+            #[cfg(target_os = "macos")]
+            last_driver_failure: None,
+            page: Page::Effects,
+            #[cfg(target_os = "macos")]
+            last_update_failure: None,
+            settings: UiSettings::default(),
+            status: Some(status),
+            connection: Connection::Connected,
+            profiles: vec!["Default".into()],
+            chain,
+            last_edit: Instant::now() - Duration::from_secs(10),
+            levels: (0.0, 0.0),
+            holds: [(0.0, Instant::now()), (0.0, Instant::now())],
+            last_frame: Instant::now(),
+            toasts: Vec::new(),
+            collapsed: std::collections::HashSet::new(),
+            plugins: otozane_core::protocol::PluginList::default(),
+            browser: None,
+            new_profile: String::new(),
+            renaming: None,
+            autostart: false,
+            stop_on_close: false,
+            setting_stop_on_close: None,
+            stop_on_close_unconfirmed: false,
+            has_tray: false,
+            login_window: false,
+            logo: None,
+        };
+        (app, requests)
+    }
+
     fn sync(&mut self) {
         let (status, errors) = {
             let mut s = self.client.state.lock().unwrap();
@@ -231,7 +292,11 @@ impl App {
             for (hold, level) in self.holds.iter_mut().zip([self.levels.0, self.levels.1]) {
                 *hold = peak_hold(*hold, level, now, decay);
             }
-            if self.last_edit.elapsed() > Duration::from_millis(500) {
+            let profile_changed = self
+                .status
+                .as_ref()
+                .is_none_or(|prev| prev.active_profile != st.active_profile);
+            if profile_changed || self.last_edit.elapsed() > Duration::from_millis(500) {
                 self.chain = st.chain.clone();
             }
         } else {
@@ -653,26 +718,41 @@ impl App {
                 arrow(ui);
                 let e = &self.chain[i];
                 let on = e.enabled;
-                let (fill, fg) = if on {
+                let remote_error = st
+                    .chain
+                    .iter()
+                    .position(|s| s.id == e.id)
+                    .and_then(|k| st.effects.get(k))
+                    .and_then(|info| info.error.as_deref());
+                let (fill, fg) = if remote_error.is_some() {
+                    if on {
+                        (p.raised, p.error)
+                    } else {
+                        (egui::Color32::TRANSPARENT, p.text_weak)
+                    }
+                } else if on {
                     (p.accent_soft, p.text)
                 } else {
                     (egui::Color32::TRANSPARENT, p.text_weak)
                 };
-                let tip = if on {
-                    "Click to bypass"
-                } else {
-                    "Bypassed. Click to enable"
+                let tip = match remote_error {
+                    Some(err) if on => {
+                        format!("Unavailable (pass-through): {err}. Click to bypass")
+                    }
+                    Some(err) => {
+                        format!("Unavailable and bypassed: {err}. Click to enable")
+                    }
+                    None if on => "Click to bypass".to_string(),
+                    None => "Bypassed. Click to enable".to_string(),
                 };
-                if chip(
-                    ui,
-                    effects::kind_icon(e.kind),
-                    e.display_name(),
-                    fill,
-                    fg,
-                    !on,
-                )
-                .on_hover_text(tip)
-                .clicked()
+                let glyph = if remote_error.is_some() {
+                    icons::CIRCLE_ALERT
+                } else {
+                    effects::kind_icon(e.kind)
+                };
+                if chip(ui, glyph, e.display_name(), fill, fg, !on)
+                    .on_hover_text(tip)
+                    .clicked()
                 {
                     self.chain[i].enabled = !on;
                     self.edited();
@@ -1812,5 +1892,43 @@ mod tests {
                 "unexpected in-app install control {forbidden:?} in:\n{joined}"
             );
         }
+    }
+
+    #[test]
+    fn sync_updates_chain_immediately_when_active_profile_changes() {
+        let initial_chain = vec![EffectConfig::new(
+            1,
+            otozane_core::effects::EffectKind::Gain,
+        )];
+        let next_chain = vec![EffectConfig::new(
+            2,
+            otozane_core::effects::EffectKind::Limiter,
+        )];
+        let mk_status = |profile: &str, chain: Vec<EffectConfig>| Status {
+            version: "0.8.2".into(),
+            capture: CaptureState::Running("Mic".into()),
+            input_device: None,
+            input_sample_rate: None,
+            devices: Vec::new(),
+            virtual_source_ready: true,
+            processing_enabled: true,
+            stop_on_close: false,
+            muted: false,
+            monitoring: false,
+            input_peak: 0.0,
+            output_peak: 0.0,
+            meters: vec![0.0; chain.len()],
+            effects: vec![Default::default(); chain.len()],
+            chain,
+            active_profile: profile.into(),
+            diagnostics: Default::default(),
+        };
+
+        let (mut app, _rx) = App::for_test(mk_status("ProfileA", initial_chain));
+        // Mark a local edit right before switching profiles (within the 500 ms debounce window).
+        app.edited();
+        app.client.state.lock().unwrap().status = Some(mk_status("ProfileB", next_chain.clone()));
+        app.sync();
+        assert_eq!(app.chain, next_chain);
     }
 }
