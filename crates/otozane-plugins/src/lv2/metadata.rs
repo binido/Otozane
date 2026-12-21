@@ -129,6 +129,9 @@ impl ControlPortMeta {
 }
 
 pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
+    if !bundle_dir.exists() {
+        return Err(format!("{} does not exist", bundle_dir.display()));
+    }
     let manifest = bundle_dir.join("manifest.ttl");
     if !manifest.is_file() {
         return Err(format!("{}: missing manifest.ttl", bundle_dir.display()));

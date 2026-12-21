@@ -699,7 +699,10 @@ fn find_component(
     // SAFETY: `query` is a valid description.
     let component = unsafe { AudioComponentFindNext(null_mut(), &query) };
     if component.is_null() {
-        return Err("Audio Unit component not found in system registry".into());
+        return Err(format!(
+            "Audio Unit component '{}' not found in system registry",
+            format_component_uid(component_type, sub_type, manufacturer)
+        ));
     }
     let mut desc = MaybeUninit::<AudioComponentDescription>::uninit();
     // SAFETY: `component` is non-null.

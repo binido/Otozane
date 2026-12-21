@@ -38,6 +38,9 @@ static MODULES: OnceLock<Mutex<HashMap<PathBuf, Weak<Module>>>> = OnceLock::new(
 
 impl Module {
     pub(super) fn load(binary: &Path) -> Result<Arc<Self>, String> {
+        if !binary.exists() {
+            return Err(format!("{} does not exist", binary.display()));
+        }
         let path = binary
             .canonicalize()
             .map_err(|e| format!("{}: {e}", binary.display()))?;
