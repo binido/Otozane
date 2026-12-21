@@ -496,13 +496,13 @@ fn ladspa_discovery_controls_latency_bypass_and_profile_roundtrip() {
         .process(&mut [&mut mono], &[0.25, 0.75]);
     assert!(mono.iter().all(|&s| (s - 1.0).abs() < 1e-5));
 
-    // 3. Profile save/restore preserves parameter values and empty state; non-empty state fails explicitly.
+    // 3. Profile save/restore preserves parameter values and omits state (Ok(None)); non-empty state fails explicitly.
     let mut slot = EffectConfig::new_plugin(1, mono_plugin.clone());
     slot.params.insert("2".into(), 0.25); // gain = 0.5
     slot.params.insert("3".into(), 1.0); // invert = On
-    let empty_state = stereo_inst.control.save_state().unwrap();
-    assert!(empty_state.is_empty());
-    slot.state = Some(otozane_plugins::encode_state(&empty_state));
+    let no_state = stereo_inst.control.save_state().unwrap();
+    assert_eq!(no_state, None);
+    slot.state = no_state.map(|bytes| otozane_plugins::encode_state(&bytes));
     let serialized = serde_json::to_string(&Profile { chain: vec![slot] }).unwrap();
     let reloaded: Profile = serde_json::from_str(&serialized).unwrap();
     let reloaded_slot = &reloaded.chain[0];

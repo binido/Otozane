@@ -29,6 +29,9 @@ pub struct Library {
 
 impl Library {
     pub fn open(bundle: &Path) -> Result<Library, String> {
+        if !bundle.exists() {
+            return Err(format!("{} does not exist", bundle.display()));
+        }
         let so = binary_path(bundle);
         // SAFETY: loading a plugin runs its initializers. This is the
         // documented risk of hosting native plugins.

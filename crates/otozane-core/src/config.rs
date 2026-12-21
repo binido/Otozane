@@ -19,7 +19,7 @@ pub struct EffectConfig {
     /// The hosted plugin, when `kind` is `plugin`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plugin: Option<PluginRef>,
-    /// Opaque plugin state (base64), restored before `params` are applied.
+    /// Opaque plugin state (lowercase hex), restored before `params` are applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
 }
@@ -53,8 +53,10 @@ impl PluginFormat {
 pub struct PluginRef {
     pub format: PluginFormat,
     /// Bundle or script path.
+    #[serde(default)]
     pub path: String,
     /// Class or descriptor ID inside the file (JSFX uses an empty ID).
+    #[serde(default)]
     pub uid: String,
     pub name: String,
     #[serde(default)]
@@ -435,5 +437,89 @@ vendor = "Richard Furse"
 
         let json = serde_json::to_string(&profile).unwrap();
         assert_eq!(serde_json::from_str::<Profile>(&json).unwrap(), profile);
+    }
+
+    #[test]
+    fn legacy_061_vst3_and_jsfx_profiles_roundtrip_verbatim() {
+        let toml_profile = r#"
+[[chain]]
+id = 1
+kind = "gain"
+enabled = true
+
+[chain.params]
+gain = 3.5
+
+[[chain]]
+id = 2
+kind = "plugin"
+enabled = false
+state = "04000000deadbeefcafebabe"
+
+[chain.plugin]
+format = "vst3"
+path = "/usr/lib/vst3/LegacyComp.vst3"
+uid = "0123456789ABCDEF0123456789ABCDEF"
+name = "Legacy Comp"
+vendor = "Legacy DSP"
+
+[chain.params]
+"100" = 0.75
+"999" = 0.25
+
+[[chain]]
+id = 3
+kind = "plugin"
+enabled = true
+state = "01000000000000000000000000004ee0"
+
+[chain.plugin]
+format = "jsfx"
+path = "/home/user/.config/REAPER/Effects/utility/gain.jsfx"
+uid = ""
+name = "Test Gain"
+
+[chain.params]
+slider1 = 0.125
+unknown_key = 0.5
+"#;
+        let profile: Profile = toml::from_str(toml_profile).unwrap();
+        assert_eq!(profile.chain.len(), 3);
+
+        let vst3 = &profile.chain[1];
+        assert_eq!(vst3.kind, EffectKind::Plugin);
+        assert!(!vst3.enabled);
+        assert_eq!(vst3.state.as_deref(), Some("04000000deadbeefcafebabe"));
+        assert_eq!(vst3.params.get("100"), Some(&0.75));
+        assert_eq!(vst3.params.get("999"), Some(&0.25));
+        let vst3_ref = vst3.plugin.as_ref().unwrap();
+        assert_eq!(vst3_ref.format, PluginFormat::Vst3);
+        assert_eq!(vst3_ref.path, "/usr/lib/vst3/LegacyComp.vst3");
+        assert_eq!(vst3_ref.uid, "0123456789ABCDEF0123456789ABCDEF");
+        assert_eq!(vst3_ref.name, "Legacy Comp");
+        assert_eq!(vst3_ref.vendor, "Legacy DSP");
+
+        let jsfx = &profile.chain[2];
+        assert_eq!(jsfx.kind, EffectKind::Plugin);
+        assert!(jsfx.enabled);
+        assert_eq!(
+            jsfx.state.as_deref(),
+            Some("01000000000000000000000000004ee0")
+        );
+        assert_eq!(jsfx.params.get("slider1"), Some(&0.125));
+        assert_eq!(jsfx.params.get("unknown_key"), Some(&0.5));
+        let jsfx_ref = jsfx.plugin.as_ref().unwrap();
+        assert_eq!(jsfx_ref.format, PluginFormat::Jsfx);
+        assert_eq!(jsfx_ref.uid, "");
+        assert_eq!(jsfx_ref.vendor, "");
+
+        let saved_toml = toml::to_string(&profile).unwrap();
+        assert_eq!(toml::from_str::<Profile>(&saved_toml).unwrap(), profile);
+
+        let saved_json = serde_json::to_string(&profile).unwrap();
+        assert_eq!(
+            serde_json::from_str::<Profile>(&saved_json).unwrap(),
+            profile
+        );
     }
 }

@@ -23,7 +23,10 @@ pub trait PluginControl {
     fn value_text(&self, index: usize, value: f32) -> String;
     /// Mirrors a parameter change to the plugin's controller.
     fn set_value(&self, index: usize, value: f32);
-    fn save_state(&self) -> Result<Vec<u8>, String>;
+    /// Returns `Ok(Some(bytes))` when the plugin saved a state payload (even if
+    /// empty), `Ok(None)` when the format or plugin does not support opaque
+    /// state, or `Err` when saving state failed.
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String>;
     /// Deliver pending callbacks on the plugin's control thread.
     fn poll(&self) {}
     /// A runtime error reported by the audio processor.
@@ -68,8 +71,12 @@ pub fn instantiate_with_params(
     max_block: usize,
 ) -> Result<Instance, String> {
     match plugin.format {
-        PluginFormat::Vst3 => vst3::instantiate(plugin, state, sample_rate, channels, max_block),
-        PluginFormat::Jsfx => jsfx::instantiate(plugin, state, sample_rate, channels, max_block),
+        PluginFormat::Vst3 => {
+            vst3::instantiate_with_params(plugin, state, params, sample_rate, channels, max_block)
+        }
+        PluginFormat::Jsfx => {
+            jsfx::instantiate_with_params(plugin, state, params, sample_rate, channels, max_block)
+        }
         PluginFormat::Clap => {
             clap::instantiate(plugin, state, params, sample_rate, channels, max_block)
         }
@@ -519,5 +526,94 @@ printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":
 
         assert_eq!(json_out, "[]\n");
         assert!(stderr_out.contains("[dpf] TODO Lookup(19)"));
+    }
+
+    #[test]
+    fn missing_plugins_report_actionable_errors_for_all_formats() {
+        use otozane_core::config::{PluginFormat, PluginRef};
+
+        let missing = |format, path: &str, uid: &str, name: &str| PluginRef {
+            format,
+            path: path.into(),
+            uid: uid.into(),
+            name: name.into(),
+            vendor: "MissingVendor".into(),
+        };
+
+        let cases = [
+            (
+                missing(
+                    PluginFormat::Vst3,
+                    "/nonexistent/otozane/Missing.vst3",
+                    "0123456789ABCDEF0123456789ABCDEF",
+                    "Missing VST3",
+                ),
+                "does not exist",
+            ),
+            (
+                missing(
+                    PluginFormat::Clap,
+                    "/nonexistent/otozane/Missing.clap",
+                    "org.example.missing",
+                    "Missing CLAP",
+                ),
+                "does not exist",
+            ),
+            (
+                missing(
+                    PluginFormat::Lv2,
+                    "/nonexistent/otozane/Missing.lv2",
+                    "http://example.org/missing",
+                    "Missing LV2",
+                ),
+                "does not exist",
+            ),
+            (
+                missing(
+                    PluginFormat::Ladspa,
+                    "/nonexistent/otozane/missing.so",
+                    "999999",
+                    "Missing LADSPA",
+                ),
+                "does not exist",
+            ),
+            (
+                missing(
+                    PluginFormat::Jsfx,
+                    "/nonexistent/otozane/missing.jsfx",
+                    "",
+                    "Missing JSFX",
+                ),
+                if cfg!(ysfx) {
+                    "does not exist"
+                } else {
+                    "built without JSFX support"
+                },
+            ),
+            (
+                missing(
+                    PluginFormat::Au,
+                    "",
+                    "61756678:30303030:30303030",
+                    "Missing AU",
+                ),
+                if cfg!(target_os = "macos") {
+                    "not found in system registry"
+                } else {
+                    "only supported on macOS"
+                },
+            ),
+        ];
+
+        for (plugin, expected) in cases {
+            let err = super::instantiate(&plugin, None, 48_000.0, 2, 1024)
+                .err()
+                .unwrap_or_else(|| panic!("expected {:?} load to fail", plugin.format));
+            assert!(
+                err.contains(expected),
+                "unexpected {:?} error (expected {expected:?}): {err}",
+                plugin.format
+            );
+        }
     }
 }

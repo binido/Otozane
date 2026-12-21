@@ -24,6 +24,9 @@ thread_local! {
 
 impl Module {
     pub(super) fn load(path: &Path) -> Result<Rc<Self>, String> {
+        if !path.exists() {
+            return Err(format!("{} does not exist", path.display()));
+        }
         let path = path
             .canonicalize()
             .map_err(|e| format!("{}: {e}", path.display()))?;

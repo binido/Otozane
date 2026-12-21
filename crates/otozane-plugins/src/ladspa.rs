@@ -13,7 +13,7 @@
 //!   - Input and output scratch buffers are always distinct, honoring
 //!     `LADSPA_PROPERTY_INPLACE_BROKEN`.
 //! - **State**: LADSPA has no standard opaque state API. Explicit control input
-//!   values are persisted in profiles; `save_state` returns empty bytes and
+//!   values are persisted in profiles; `save_state` returns `Ok(None)` and
 //!   non-empty state blobs are rejected on restore.
 //! - **Latency**: LADSPA has no standard declared latency API, but plugins
 //!   commonly expose a control output port named `latency` or `_latency`
@@ -413,9 +413,9 @@ impl PluginControl for LadspaControl {
 
     fn set_value(&self, _index: usize, _value: f32) {}
 
-    fn save_state(&self) -> Result<Vec<u8>, String> {
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
         // LADSPA 1.1 has no opaque state extension; explicit control values are persisted by key.
-        Ok(Vec::new())
+        Ok(None)
     }
 
     fn needs_restart(&self) -> bool {

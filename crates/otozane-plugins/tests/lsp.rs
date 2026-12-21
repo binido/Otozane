@@ -41,7 +41,7 @@ fn lsp_limiter_processes_and_restores_state() {
     let peak = peak_of_sine(&mut inst, &values);
     assert!(peak < 0.01, "output gain not applied: {peak}");
 
-    let state = inst.control.save_state().unwrap();
+    let state = inst.control.save_state().unwrap().unwrap();
     drop(inst);
     let again = instantiate(&info.plugin, Some(&state), 48000.0, 1, 1024).unwrap();
     assert!((again.values[out] - 0.3).abs() < 1e-4, "state not restored");

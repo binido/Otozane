@@ -43,9 +43,9 @@ fn main() {
     }
     println!("input peak 0.500, output peak {peak:.3}");
     let state = inst.control.save_state().expect("state");
-    println!("state {} bytes", state.len());
+    println!("state {} bytes", state.as_deref().map_or(0, <[u8]>::len));
     let _keep = std::env::var_os("KEEP").is_some().then_some(inst);
-    let again = instantiate(&plugin, Some(&state), 48000.0, 1, 1024).expect("reload");
+    let again = instantiate(&plugin, state.as_deref(), 48000.0, 1, 1024).expect("reload");
     let diff = again
         .values
         .iter()
