@@ -62,9 +62,22 @@ pub fn find_scripts(dir: &Path) -> Vec<PathBuf> {
 }
 
 /// Discovery skips large scripts; a profile can still name one directly, so
-/// the loader checks again.
-fn script_too_large(path: &Path) -> bool {
-    std::fs::metadata(path).map_or(true, |m| m.len() >= MAX_SCRIPT_BYTES)
+/// the loader checks again with a distinct missing-file error.
+fn check_script_file(path: &Path) -> Result<(), String> {
+    let meta = match std::fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!("{} does not exist", path.display()));
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    };
+    if !meta.is_file() {
+        return Err(format!("{} is not a regular file", path.display()));
+    }
+    if meta.len() >= MAX_SCRIPT_BYTES {
+        return Err(format!("script is larger than {MAX_SCRIPT_BYTES} bytes"));
+    }
+    Ok(())
 }
 
 fn has_desc(p: &Path) -> bool {
@@ -75,12 +88,24 @@ fn has_desc(p: &Path) -> bool {
 }
 
 #[cfg(ysfx)]
-pub use imp::{instantiate, scan};
+pub use imp::{instantiate, instantiate_with_params, scan};
 
 #[cfg(not(ysfx))]
 pub fn instantiate(
     _: &PluginRef,
     _: Option<&[u8]>,
+    _: f32,
+    _: usize,
+    _: usize,
+) -> Result<Instance, String> {
+    Err("built without JSFX support".into())
+}
+
+#[cfg(not(ysfx))]
+pub fn instantiate_with_params(
+    _: &PluginRef,
+    _: Option<&[u8]>,
+    _: &std::collections::BTreeMap<String, f32>,
     _: f32,
     _: usize,
     _: usize,
@@ -234,11 +259,7 @@ mod imp {
 
     /// Loads (and with `compile`, compiles) a script. Errors carry ysfx's messages.
     fn load(path: &str, compile: bool) -> Result<Fx, String> {
-        if script_too_large(Path::new(path)) {
-            return Err(format!(
-                "script is missing or larger than {MAX_SCRIPT_BYTES} bytes"
-            ));
-        }
+        check_script_file(Path::new(path))?;
         let cpath = CString::new(path).map_err(|_| "invalid path")?;
         ERRORS.set(Some(String::new()));
         let fx = unsafe {
@@ -421,6 +442,24 @@ mod imp {
         channels: usize,
         max_block: usize,
     ) -> Result<Instance, String> {
+        instantiate_with_params(
+            plugin,
+            state,
+            &std::collections::BTreeMap::new(),
+            sample_rate,
+            channels,
+            max_block,
+        )
+    }
+
+    pub fn instantiate_with_params(
+        plugin: &PluginRef,
+        state: Option<&[u8]>,
+        explicit_params: &std::collections::BTreeMap<String, f32>,
+        sample_rate: f32,
+        channels: usize,
+        max_block: usize,
+    ) -> Result<Instance, String> {
         let fx = load(&plugin.path, true)?;
         let (ins, outs) = unsafe {
             (
@@ -431,7 +470,7 @@ mod imp {
         if outs == 0 {
             return Err("plugin has no audio output".into());
         }
-        unsafe {
+        let (sliders, params) = unsafe {
             ffi::ysfx_set_sample_rate(fx.0, sample_rate as f64);
             ffi::ysfx_set_block_size(fx.0, max_block as u32);
             ffi::ysfx_init(fx.0);
@@ -443,6 +482,14 @@ mod imp {
                     data_size: data.len(),
                 };
                 ffi::ysfx_load_state(fx.0, &mut s);
+            }
+            let (sliders, params) = sliders(&fx);
+            for (s, desc) in sliders.iter().zip(&params) {
+                if let Some(&v) = explicit_params.get(&desc.key)
+                    && v.is_finite()
+                {
+                    ffi::ysfx_slider_set_value(fx.0, s.index, s.real(v));
+                }
             }
             // An empty block runs @slider, where scripts usually set pdc_delay. It gets
             // the channel count of the audio path, because @slider may read num_ch.
@@ -461,10 +508,10 @@ mod imp {
                 k,
                 0,
             );
-        }
+            (sliders, params)
+        };
         // The bypass path allocates a delay of this length; ignore absurd values.
         let latency = (unsafe { ffi::ysfx_get_pdc_delay(fx.0) } as usize).min(sample_rate as usize);
-        let (sliders, params) = sliders(&fx);
         let values: Vec<f32> = sliders
             .iter()
             .map(|s| s.normalized(unsafe { ffi::ysfx_slider_get_value(fx.0, s.index) }))
@@ -514,7 +561,7 @@ mod imp {
         /// The processor applies values from the chain; nothing to mirror.
         fn set_value(&self, _index: usize, _value: f32) {}
 
-        fn save_state(&self) -> Result<Vec<u8>, String> {
+        fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
             let fx = self.fx.lock().unwrap();
             let s = unsafe { ffi::ysfx_save_state(fx.0) };
             if s.is_null() {
@@ -538,7 +585,7 @@ mod imp {
                 })
             };
             unsafe { ffi::ysfx_state_free(s) };
-            Ok(out)
+            Ok(Some(out))
         }
 
         fn needs_restart(&self) -> bool {
@@ -623,9 +670,13 @@ mod tests {
         drop(file);
         let small = dir.join("small.jsfx");
         std::fs::write(&small, "desc:test\n").unwrap();
-        assert!(script_too_large(&big));
-        assert!(!script_too_large(&small));
-        assert!(script_too_large(&dir.join("missing.jsfx")));
+        assert!(check_script_file(&big).unwrap_err().contains("larger than"));
+        assert!(check_script_file(&small).is_ok());
+        assert!(
+            check_script_file(&dir.join("missing.jsfx"))
+                .unwrap_err()
+                .contains("does not exist")
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -642,7 +693,7 @@ mod tests {
         let found = find_scripts(&dir);
         assert!(found.contains(&small));
         assert!(found.contains(&big));
-        assert!(script_too_large(&big));
+        assert!(check_script_file(&big).is_err());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

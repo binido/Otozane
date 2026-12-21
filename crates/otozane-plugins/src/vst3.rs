@@ -674,6 +674,24 @@ pub fn instantiate(
     channels: usize,
     max_block: usize,
 ) -> Result<Instance, String> {
+    instantiate_with_params(
+        plugin,
+        state,
+        &std::collections::BTreeMap::new(),
+        sample_rate,
+        channels,
+        max_block,
+    )
+}
+
+pub fn instantiate_with_params(
+    plugin: &PluginRef,
+    state: Option<&[u8]>,
+    explicit_params: &std::collections::BTreeMap<String, f32>,
+    sample_rate: f32,
+    channels: usize,
+    max_block: usize,
+) -> Result<Instance, String> {
     let module = Module::load(Path::new(&plugin.path))?;
     let cid = parse_uid(&plugin.uid).ok_or("invalid plugin id")?;
     let host = ComWrapper::new(HostApp);
@@ -854,6 +872,7 @@ pub fn instantiate(
         let mut descs = Vec::new();
         let mut ids = Vec::new();
         let mut values = Vec::new();
+        let mut processor_last = Vec::new();
         if let Some(c) = &inner.controller {
             for i in 0..c.getParameterCount() {
                 let mut p: ParameterInfo = std::mem::zeroed();
@@ -872,8 +891,20 @@ pub fn instantiate(
                 } else {
                     Vec::new()
                 };
+                let key = p.id.to_string();
+                let state_value = c.getParamNormalized(p.id) as f32;
+                let (value, last) =
+                    match explicit_params.get(&key).copied().filter(|v| v.is_finite()) {
+                        Some(v) => {
+                            let v = v.clamp(0.0, 1.0);
+                            c.setParamNormalized(p.id, v as f64);
+                            // Force the first audio block to send this override to the processor.
+                            (v, f32::NAN)
+                        }
+                        None => (state_value, state_value),
+                    };
                 descs.push(ParamDesc {
-                    key: p.id.to_string(),
+                    key,
                     name: utf16_str(&p.title),
                     min: 0.0,
                     max: 1.0,
@@ -884,7 +915,8 @@ pub fn instantiate(
                     choices,
                 });
                 ids.push(p.id);
-                values.push(c.getParamNormalized(p.id) as f32);
+                values.push(value);
+                processor_last.push(last);
             }
         }
 
@@ -903,7 +935,7 @@ pub fn instantiate(
         let processor = Vst3Processor::new(
             inner.clone(),
             ids.clone(),
-            values.clone(),
+            processor_last,
             changes,
             &ins,
             &outs,
@@ -948,7 +980,7 @@ impl PluginControl for Vst3Control {
         }
     }
 
-    fn save_state(&self) -> Result<Vec<u8>, String> {
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
         let comp = MemStream::new(Vec::new());
         if unsafe { self.inner.component.getState(stream_ptr(&comp)) } != kResultOk {
             return Err("plugin could not save its state".into());
@@ -961,7 +993,7 @@ impl PluginControl for Vst3Control {
         let mut out = (comp.len() as u32).to_le_bytes().to_vec();
         out.extend_from_slice(&comp);
         out.extend_from_slice(&ctl);
-        Ok(out)
+        Ok(Some(out))
     }
 
     fn needs_restart(&self) -> bool {

@@ -42,7 +42,7 @@ fn jsfx_gain_changes_the_signal_and_restores_state() {
     );
     assert_eq!(inst.control.value_text(0, 0.0), "-60.00");
 
-    let state = inst.control.save_state().unwrap();
+    let state = inst.control.save_state().unwrap().unwrap();
     drop(inst);
     // Mono chain: the stereo script gets the signal on both inputs, output 0 is kept.
     let mut again = instantiate(&plugin, Some(&state), 48000.0, 1, 1024).unwrap();
@@ -50,6 +50,23 @@ fn jsfx_gain_changes_the_signal_and_restores_state() {
     let mut m = vec![0.5f32; 480];
     again.processor.process(&mut [&mut m], &values);
     assert!((m[0] - 0.0005).abs() < 1e-5, "{}", m[0]);
+
+    // Explicit params override saved state immediately (before processing or resaving).
+    let overrides = std::collections::BTreeMap::from([("slider1".to_string(), 0.75_f32)]);
+    let overridden = otozane_plugins::instantiate_with_params(
+        &plugin,
+        Some(&state),
+        &overrides,
+        48000.0,
+        1,
+        1024,
+    )
+    .unwrap();
+    assert!((overridden.values[0] - 0.75).abs() < 1e-5);
+    let resaved = overridden.control.save_state().unwrap().unwrap();
+    drop(overridden);
+    let from_resaved = instantiate(&plugin, Some(&resaved), 48000.0, 1, 1024).unwrap();
+    assert!((from_resaved.values[0] - 0.75).abs() < 1e-5);
 }
 
 #[test]
@@ -70,7 +87,7 @@ fn jsfx_sparse_sliders_num_ch_and_step_rounding() {
 
     values[1] = 0.75; // slider64 = 3
     inst.processor.process(&mut [&mut l, &mut r], &values);
-    let state = inst.control.save_state().unwrap();
+    let state = inst.control.save_state().unwrap().unwrap();
     drop(inst);
     let again = instantiate(&plugin, Some(&state), 48000.0, 2, 1024).unwrap();
     assert_eq!(again.values[1], 0.75, "slider64 lost in the saved state");
