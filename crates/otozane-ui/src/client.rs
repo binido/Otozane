@@ -116,7 +116,22 @@ impl ServiceClient {
 
     #[cfg(test)]
     pub fn disconnected() -> Self {
-        let (tx, _rx) = std::sync::mpsc::channel();
+        Self::disconnected_with_requests().0
+    }
+
+    #[cfg(test)]
+    pub fn disconnected_with_requests() -> (Self, Receiver<Request>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (req_tx, req_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            while let Ok(cmd) = rx.recv() {
+                if let Command::Request(req) = cmd
+                    && req_tx.send(req).is_err()
+                {
+                    break;
+                }
+            }
+        });
         let state = Arc::new(Mutex::new(State {
             connection: Connection::Disconnected("test".into()),
             status: None,
@@ -128,11 +143,14 @@ impl ServiceClient {
             login_start: None,
             messages: Vec::new(),
         }));
-        Self {
-            tx,
-            state,
-            thread: None,
-        }
+        (
+            Self {
+                tx,
+                state,
+                thread: None,
+            },
+            req_rx,
+        )
     }
 
     pub fn send(&self, req: Request) {

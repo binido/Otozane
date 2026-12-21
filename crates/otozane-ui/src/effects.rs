@@ -89,7 +89,10 @@ fn param_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
 }
 
 pub fn page(app: &mut App, ui: &mut Ui) {
-    let Some((meters, infos)) = app.status().map(|s| (s.meters.clone(), s.effects.clone())) else {
+    let Some((status_chain, meters, infos)) = app
+        .status()
+        .map(|s| (s.chain.clone(), s.meters.clone(), s.effects.clone()))
+    else {
         return;
     };
     let p = theme::current(ui.ctx());
@@ -165,6 +168,14 @@ pub fn page(app: &mut App, ui: &mut Ui) {
         let kind = app.chain[i].kind;
         let on = app.chain[i].enabled;
         let expanded = !app.collapsed.contains(&id);
+        let remote_idx = status_chain.iter().position(|e| e.id == id);
+        let info = remote_idx
+            .and_then(|k| infos.get(k))
+            .cloned()
+            .unwrap_or_default();
+        let meter = remote_idx.and_then(|k| meters.get(k)).copied();
+        let failed = kind == EffectKind::Plugin && info.error.is_some() && info.params.is_empty();
+        let plugin_format = app.chain[i].plugin.as_ref().map(|p| p.format.name());
         let resp = widgets::card_frame(ui)
             .inner_margin(Margin::symmetric(14, 10))
             .show(ui, |ui| {
@@ -178,10 +189,12 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                     .response
                     .on_hover_cursor(egui::CursorIcon::Grab)
                     .on_hover_text("Drag to reorder");
-                    // Kind tile, tinted while active.
+                    // Kind tile, tinted while active or errored.
                     let (rect, _) =
                         ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
-                    let (tile, fg) = if on {
+                    let (tile, fg) = if info.error.is_some() {
+                        (p.raised, p.error)
+                    } else if on {
                         (p.accent_soft, p.accent)
                     } else {
                         (p.raised, p.text_weak)
@@ -222,39 +235,58 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                             }
                         });
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            let chevron = if expanded {
-                                icons::CHEVRON_DOWN
+                            if failed {
+                                let mut title = widgets::medium(app.chain[i].display_name());
+                                if !on {
+                                    title = title.weak();
+                                }
+                                ui.add(egui::Label::new(title).truncate());
                             } else {
-                                icons::CHEVRON_RIGHT
-                            };
-                            let mut title = widgets::medium(format!(
-                                "{}  {chevron}",
-                                app.chain[i].display_name()
-                            ));
-                            if !on {
-                                title = title.weak();
-                            }
-                            if ui
-                                .add(
-                                    egui::Label::new(title)
-                                        .sense(egui::Sense::click())
-                                        .truncate(),
-                                )
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .clicked()
-                            {
-                                if expanded {
-                                    app.collapsed.insert(id);
+                                let chevron = if expanded {
+                                    icons::CHEVRON_DOWN
                                 } else {
-                                    app.collapsed.remove(&id);
+                                    icons::CHEVRON_RIGHT
+                                };
+                                let mut title = widgets::medium(format!(
+                                    "{}  {chevron}",
+                                    app.chain[i].display_name()
+                                ));
+                                if !on {
+                                    title = title.weak();
+                                }
+                                if ui
+                                    .add(
+                                        egui::Label::new(title)
+                                            .sense(egui::Sense::click())
+                                            .truncate(),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    if expanded {
+                                        app.collapsed.insert(id);
+                                    } else {
+                                        app.collapsed.remove(&id);
+                                    }
                                 }
                             }
                             kind_badges(ui, kind);
+                            if failed {
+                                if let Some(format_name) = plugin_format
+                                    && ui.available_width()
+                                        >= widgets::badge_size(ui, format_name).x
+                                {
+                                    widgets::badge(ui, format_name, p.text_weak, p.raised);
+                                }
+                                if ui.available_width()
+                                    >= widgets::badge_size(ui, "Unavailable").x
+                                {
+                                    widgets::badge(ui, "Unavailable", p.error, p.raised);
+                                }
+                            }
                             let badge = if !on {
                                 Some("Bypassed".to_string())
-                            } else if let (Some((label, unit)), Some(v)) =
-                                (kind.meter(), meters.get(i))
-                            {
+                            } else if let (Some((label, unit)), Some(v)) = (kind.meter(), meter) {
                                 Some(format!("{label} {v:.0} {unit}"))
                             } else {
                                 None
@@ -269,13 +301,26 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                         });
                     });
                 });
-                let info = infos.get(i).cloned().unwrap_or_default();
                 if let Some(e) = &info.error {
-                    ui.label(RichText::new(icon_text(icons::CIRCLE_ALERT, e)).color(p.error));
+                    ui.add_space(4.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(icon(icons::CIRCLE_ALERT, 15.0).color(p.error));
+                        ui.add(egui::Label::new(RichText::new(e).color(p.error)).wrap());
+                    });
+                    if failed {
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(
+                                    "Passes audio through unchanged. Saved settings are preserved on save and export.",
+                                )
+                                .small()
+                                .weak(),
+                            )
+                            .wrap(),
+                        );
+                    }
                 }
                 // A plugin that failed to load has nothing under its error line.
-                let failed =
-                    kind == EffectKind::Plugin && info.error.is_some() && info.params.is_empty();
                 if expanded && !failed {
                     ui.add_space(6.0);
                     widgets::divider(ui);
@@ -687,5 +732,148 @@ fn param(ui: &mut Ui, spec: &ParamSpec, v: &mut f32, id: u64) -> bool {
             *v = idx as f32;
             idx != before
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otozane_core::config::PluginFormat;
+    use otozane_core::protocol::{CaptureState, Diagnostics, Status};
+    use std::collections::BTreeMap;
+    use std::time::Duration;
+
+    fn unavailable_au_slot(id: u64) -> EffectConfig {
+        let mut slot = EffectConfig::new_plugin(
+            id,
+            PluginRef {
+                format: PluginFormat::Au,
+                path: String::new(),
+                uid: "61756678:64656c79:6170706c".into(),
+                name: "AUDelay".into(),
+                vendor: "Apple".into(),
+            },
+        );
+        slot.enabled = false;
+        slot.params = BTreeMap::from([("0:0:0".into(), 0.5), ("extra_key".into(), 0.25)]);
+        slot.state = Some("deadbeefcafebabe".into());
+        slot
+    }
+
+    fn status_for(chain: Vec<EffectConfig>, effects: Vec<EffectInfo>) -> Status {
+        Status {
+            version: "0.8.2".into(),
+            capture: CaptureState::Running("Mic".into()),
+            input_device: None,
+            input_sample_rate: None,
+            devices: Vec::new(),
+            virtual_source_ready: true,
+            processing_enabled: true,
+            stop_on_close: false,
+            muted: false,
+            monitoring: false,
+            input_peak: 0.0,
+            output_peak: 0.0,
+            meters: vec![0.0; chain.len()],
+            effects,
+            chain,
+            active_profile: "Default".into(),
+            diagnostics: Diagnostics::default(),
+        }
+    }
+
+    #[test]
+    fn unavailable_plugin_card_renders_format_badge_error_and_preservation_notice() {
+        let gain = EffectConfig::new(1, EffectKind::Gain);
+        let au = unavailable_au_slot(2);
+        let error_msg = "AUDelay (AU): Audio Unit plugins are only supported on macOS";
+        let st = status_for(
+            vec![gain, au],
+            vec![
+                EffectInfo::default(),
+                EffectInfo {
+                    error: Some(error_msg.into()),
+                    ..Default::default()
+                },
+            ],
+        );
+        let (mut app, _rx) = App::for_test(st);
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                ui.set_width(720.0);
+                page(&mut app, ui);
+            });
+        });
+        out.textures_delta.clear();
+
+        let rendered: Vec<String> = out
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::epaint::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+        let joined = rendered.join("\n");
+        for expected in [
+            "Gain",
+            "AUDelay",
+            "AU",
+            "Unavailable",
+            "Bypassed",
+            error_msg,
+            "Passes audio through unchanged. Saved settings are preserved on save and export.",
+        ] {
+            assert!(
+                joined.contains(expected),
+                "missing expected UI text {expected:?} in:\n{joined}"
+            );
+        }
+    }
+
+    #[test]
+    fn reordering_and_editing_chain_preserves_unavailable_plugin_payload() {
+        let gain = EffectConfig::new(1, EffectKind::Gain);
+        let au = unavailable_au_slot(2);
+        let limiter = EffectConfig::new(3, EffectKind::Limiter);
+        let st = status_for(
+            vec![gain.clone(), au.clone(), limiter.clone()],
+            vec![
+                EffectInfo::default(),
+                EffectInfo {
+                    error: Some(
+                        "AUDelay (AU): Audio Unit plugins are only supported on macOS".into(),
+                    ),
+                    ..Default::default()
+                },
+                EffectInfo::default(),
+            ],
+        );
+        let (mut app, rx) = App::for_test(st);
+
+        // Move unavailable AU slot from index 1 to index 0.
+        app_action(&mut app, Action::Move(1, 0));
+        let Request::SetChain { chain } = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
+            panic!("expected SetChain");
+        };
+        assert_eq!(chain, vec![au.clone(), gain.clone(), limiter.clone()]);
+
+        // Add another built-in effect and verify the unavailable slot stays lossless.
+        app_action(&mut app, Action::Add(EffectKind::Gate));
+        let Request::SetChain { chain } = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
+            panic!("expected SetChain");
+        };
+        assert_eq!(chain[0], au);
+        assert_eq!(chain.len(), 4);
+
+        // Remove an unrelated effect (Limiter at index 2) and verify the unavailable slot stays lossless.
+        app_action(&mut app, Action::Remove(2));
+        let Request::SetChain { chain } = rx.recv_timeout(Duration::from_secs(2)).unwrap() else {
+            panic!("expected SetChain");
+        };
+        assert_eq!(chain[0], au);
+        assert_eq!(chain[1], gain);
+        assert_eq!(chain.len(), 3);
     }
 }
