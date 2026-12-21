@@ -645,4 +645,20 @@ mod tests {
         assert!(script_too_large(&big));
         std::fs::remove_dir_all(dir).unwrap();
     }
+
+    #[test]
+    fn ladspa_shared_libraries_are_not_misread_as_jsfx_scripts() {
+        let dir = tempfile::tempdir().unwrap();
+        let so = dir.path().join("amp.so");
+        let dylib = dir.path().join("amp.dylib");
+        let jsfx = dir.path().join("gain.jsfx");
+        // Even if binary contents contain a literal "desc:" sequence, extensioned
+        // native libraries must never be treated as JSFX scripts.
+        std::fs::write(&so, b"\x7fELF\ndesc:not a script\n").unwrap();
+        std::fs::write(&dylib, b"\xcf\xfa\xed\xfe\ndesc:not a script\n").unwrap();
+        std::fs::write(&jsfx, b"desc:Real Script\n").unwrap();
+
+        let found = find_scripts(dir.path());
+        assert_eq!(found, vec![jsfx]);
+    }
 }
