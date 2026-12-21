@@ -357,6 +357,21 @@ averages stereo input and duplicates its output. A stereo plugin in a mono
 chain receives two copies of the input, then its outputs are averaged.
 The main thread stops and destroys an instance after its audio lease is retired.
 
+LADSPA 1.1 effects (`src/ladspa.rs` and `src/ladspa/{ffi,module,audio}.rs`) are
+discovered from `~/.ladspa`, `/usr/local/lib/ladspa`, and `/usr/lib/ladspa`
+(replaced by `LADSPA_PATH` when set), plus `plugin_dirs`, skipping native
+plugin bundles. The scanner validates the ELF or Mach-O binary before loading
+in a per-library `--scan-format ladspa` helper, identifies effects by decimal
+`UniqueID`, and admits 1–2 channel audio effects. Control input ports are keyed
+by decimal port index and mapped through LADSPA range, default, toggle,
+integer, logarithmic, and sample-rate hints; read-only control outputs are
+excluded from cards. Separate preallocated input and output buffers honor
+`LADSPA_PROPERTY_INPLACE_BROKEN` and apply the same mono/stereo channel mapping
+as CLAP and LV2. LADSPA has no standard opaque state API (profiles persist
+explicit control values); when a plugin exposes a `latency` or `_latency`
+control output port, initial latency is probed off the callback and capped at
+one second.
+
 JSFX scripts run through ysfx (`src/jsfx.rs`), built from `third_party/ysfx`
 by `build.rs` as a static library with graphics off.
 
