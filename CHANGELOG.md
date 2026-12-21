@@ -3,6 +3,22 @@
 Every release has a section here. The release workflow publishes the section
 for the tagged version as the GitHub release notes and fails if it is missing.
 
+## 0.8.2 - 2026-12-21
+
+### Fixed
+
+- **macOS audio recovery during calls and Core Audio reconfigurations.**
+  Active capture, virtual microphone, and monitor streams now watch Core Audio
+  reconfiguration and abnormal I/O notifications and cleanly rebuild after a
+  short settle window, recovering automatically when another app (such as a
+  browser call using Voice Processing) reconfigures the audio interface or
+  virtual microphone without needing a restart.
+- **macOS device polling overhead.** Input device polling now queries Core
+  Audio HAL properties directly instead of enumerating every device's format
+  and buffer ranges once per second.
+
+**Full diff**: https://github.com/binido/Otozane/compare/v0.8.1...v0.8.2
+
 ## 0.8.1 - 2026-12-19
 
 ### New
