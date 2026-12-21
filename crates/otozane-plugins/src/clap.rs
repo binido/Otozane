@@ -134,7 +134,12 @@ pub(crate) fn instantiate(
         .descriptors()?
         .into_iter()
         .find(|descriptor| descriptor.id.as_bytes() == plugin.uid.as_bytes())
-        .ok_or("CLAP audio-effect descriptor not found")?;
+        .ok_or_else(|| {
+            format!(
+                "CLAP audio-effect descriptor '{}' not found in {}",
+                plugin.uid, plugin.path
+            )
+        })?;
     let mut native = Native::new(module, &descriptor.id)?;
     if let Some(state) = state {
         match native.state().and_then(|state| state.load) {
