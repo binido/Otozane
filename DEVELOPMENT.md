@@ -199,7 +199,7 @@ Silicon macOS 26+ host before a release can be called ready:
 | `scripts/screenshot.sh OUT.png [page] [dark\|light]` | Renders the UI and saves a screenshot (uses `OTOZANE_SCREENSHOT`, `OTOZANE_PAGE`, `OTOZANE_THEME`; `OTOZANE_SCREENSHOT_SIZE=720x480` sets the window size). |
 | `scripts/icons.py` | Regenerates the Lucide font subset and `src/icons.rs`. |
 | `scripts/fetch-ysfx.sh [OUT_DIR]` | Fetches the pinned ysfx commit with its submodules (default `third_party/ysfx`) and applies the tracked patches. `otozane-plugins/build.rs` applies the same patches idempotently and builds with CMake. Without the sources, JSFX plugins fail to load with "built without JSFX support". |
-| `scripts/build-test-vst3.sh` | Builds the pinned ISC-licensed DPF Parameters, Latency, and MidiThrough examples as native VST3 and CLAP fixtures under `third_party/dpf-test/bin`. |
+| `scripts/build-test-vst3.sh` | Builds the pinned ISC-licensed DPF Parameters, Latency, and MidiThrough examples as native VST3, CLAP, and LADSPA fixtures under `third_party/dpf-test/bin`. |
 | `scripts/build-hush.sh [OUT_DIR]` | Applies the tracked Rust lint patch to the pinned Hush source, builds the runtime with lint warnings denied, and copies it with the model and licences (default `third_party/hush`). `OTOZANE_HUSH_DIR` points the service at another directory. |
 | `scripts/publish-release.py` | Prepares `PKGBUILD` and `SHA256SUMS` (`prepare`), then stages assets in a GitHub draft release, reconciles missing or mismatched draft assets idempotently, verifies every remote asset and checksum, and promotes the draft (`publish`, with `--dry-run` support). |
 
@@ -246,10 +246,11 @@ qualification issue. See the [1.0 release matrix](PLAN.md#roadmap-to-100).
 
 ## Plugins
 
-Build the pinned native CLAP fixtures with `scripts/build-test-vst3.sh`. Run
+Build the pinned native CLAP and LADSPA fixtures with `scripts/build-test-vst3.sh`. Run
 `OTOZANE_REQUIRE_TEST_FIXTURES=1 cargo test --locked -p otozane-plugins --test clap_fixture`
-to check discovery, parameter state, mono/stereo mapping, and latency. Set
-`OTOZANE_TEST_CLAP_DIR` to test an alternate directory with the same fixtures.
+or `--test ladspa_fixture` to check discovery, parameter state, mono/stereo
+mapping, and latency. Set `OTOZANE_TEST_CLAP_DIR` or `OTOZANE_TEST_LADSPA_DIR`
+to test an alternate directory with the same fixtures.
 
 
 ```sh
