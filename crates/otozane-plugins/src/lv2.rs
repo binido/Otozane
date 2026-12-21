@@ -530,12 +530,12 @@ impl PluginControl for Lv2Control {
         }
     }
 
-    fn save_state(&self) -> Result<Vec<u8>, String> {
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
         let Some(iface) = self.state_iface else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let Some(save_fn) = iface.save else {
-            return Ok(Vec::new());
+            return Ok(None);
         };
         let mut ctx = SaveContext {
             host: &self.urid_host,
@@ -561,7 +561,7 @@ impl PluginControl for Lv2Control {
                 ctx.entries.len()
             ));
         }
-        Ok(encode_state_blob(&ctx.entries))
+        Ok(Some(encode_state_blob(&ctx.entries)))
     }
 
     fn needs_restart(&self) -> bool {

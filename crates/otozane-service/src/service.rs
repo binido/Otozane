@@ -244,8 +244,8 @@ impl Service {
             }
             if let Some(c) = self.plugins.get(&e.id) {
                 match c.save_state() {
-                    Ok(b) => {
-                        e.state = (!b.is_empty()).then(|| otozane_plugins::encode_state(&b));
+                    Ok(bytes) => {
+                        e.state = bytes.map(|b| otozane_plugins::encode_state(&b));
                     }
                     Err(err) => {
                         let msg = format!("{}: {err}", e.display_name());
@@ -1462,5 +1462,116 @@ slider1 = 0.0
             panic!("expected Profile");
         };
         assert_eq!(profile.chain[1], missing_clap);
+    }
+
+    #[test]
+    fn capture_plugin_states_distinguishes_no_state_support_from_empty_payload() {
+        struct MockControl(Result<Option<Vec<u8>>, String>);
+
+        impl PluginControl for MockControl {
+            fn value_text(&self, _: usize, _: f32) -> String {
+                String::new()
+            }
+            fn set_value(&self, _: usize, _: f32) {}
+            fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
+                self.0.clone()
+            }
+            fn needs_restart(&self) -> bool {
+                false
+            }
+        }
+
+        let dir = TempDir::new("capture-state-option");
+        let (mut svc, _eng) = headless_service(dir.path(), 1);
+        svc.chain = vec![
+            plugin_slot(
+                1,
+                PluginFormat::Ladspa,
+                "/fake/ladspa.so",
+                "100",
+                "StatelessLADSPA",
+                "",
+                true,
+                &[],
+                Some("stale"),
+            ),
+            plugin_slot(
+                2,
+                PluginFormat::Clap,
+                "/fake/empty.clap",
+                "org.example.empty",
+                "EmptyStateCLAP",
+                "",
+                true,
+                &[],
+                None,
+            ),
+            plugin_slot(
+                3,
+                PluginFormat::Clap,
+                "/fake/payload.clap",
+                "org.example.payload",
+                "PayloadCLAP",
+                "",
+                true,
+                &[],
+                None,
+            ),
+            plugin_slot(
+                4,
+                PluginFormat::Vst3,
+                "/fake/error.vst3",
+                "0123456789ABCDEF0123456789ABCDEF",
+                "FailingSave",
+                "",
+                true,
+                &[],
+                Some("cafebabe"),
+            ),
+            plugin_slot(
+                5,
+                PluginFormat::Au,
+                "",
+                "61756678:30303030:30303030",
+                "UnavailableAU",
+                "Apple",
+                true,
+                &[],
+                Some("deadbeef"),
+            ),
+        ];
+
+        svc.plugins.insert(1, Box::new(MockControl(Ok(None))));
+        svc.plugins
+            .insert(2, Box::new(MockControl(Ok(Some(Vec::new())))));
+        svc.plugins
+            .insert(3, Box::new(MockControl(Ok(Some(vec![0xde, 0xad])))));
+        svc.plugins
+            .insert(4, Box::new(MockControl(Err("save failed".into()))));
+        // Slot 5 is intentionally absent from `svc.plugins` (unavailable).
+
+        let err = svc.capture_plugin_states().unwrap_err();
+        assert!(
+            err.contains("FailingSave") && err.contains("save failed"),
+            "{err}"
+        );
+
+        // Ok(None) omits state; Ok(Some([])) preserves Some(""); Ok(Some(bytes)) encodes hex;
+        // Err and unavailable slots retain their previous saved state.
+        assert_eq!(svc.chain[0].state, None);
+        assert_eq!(svc.chain[1].state.as_deref(), Some(""));
+        assert_eq!(svc.chain[2].state.as_deref(), Some("dead"));
+        assert_eq!(svc.chain[3].state.as_deref(), Some("cafebabe"));
+        assert_eq!(svc.chain[4].state.as_deref(), Some("deadbeef"));
+
+        // Verify TOML round-trip preserves the distinction between None and Some("").
+        let profile = Profile {
+            chain: svc.chain.clone(),
+        };
+        let toml_text = toml::to_string(&profile).unwrap();
+        let reloaded: Profile = toml::from_str(&toml_text).unwrap();
+        assert_eq!(reloaded.chain[0].state, None);
+        assert_eq!(reloaded.chain[1].state.as_deref(), Some(""));
+        assert_eq!(reloaded.chain[2].state.as_deref(), Some("dead"));
     }
 }

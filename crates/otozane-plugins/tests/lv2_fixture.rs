@@ -342,7 +342,7 @@ fn lv2_discovery_dsp_latency_bypass_and_state_roundtrip() {
         instantiate_with_params(plugin, None, &BTreeMap::new(), 48_000.0, 1, 1024).unwrap();
     let mut buf = [0.0f32; 64];
     inst.processor.process(&mut [&mut buf], &[0.25, 1.0]); // latch=1 captures trim=0.5
-    let saved = inst.control.save_state().unwrap();
+    let saved = inst.control.save_state().unwrap().unwrap();
     assert!(!saved.is_empty());
 
     let mut overrides = BTreeMap::new();

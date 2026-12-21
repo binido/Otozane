@@ -671,11 +671,11 @@ impl PluginControl for Control {
         // The engine delivers parameter changes to process() through its atomic values.
     }
 
-    fn save_state(&self) -> Result<Vec<u8>, String> {
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String> {
         let native = self.native();
         match native.state().and_then(|state| state.save) {
-            Some(save) => stream::save(save, native.plugin()),
-            None => Ok(Vec::new()),
+            Some(save) => stream::save(save, native.plugin()).map(Some),
+            None => Ok(None),
         }
     }
 

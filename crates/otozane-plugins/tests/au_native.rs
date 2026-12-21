@@ -93,7 +93,7 @@ fn parameter_edits_and_state_save_restore_roundtrip() {
     }
 
     // Save state, hex-roundtrip it, and restore into a fresh instance.
-    let raw_state = instance.control.save_state().unwrap();
+    let raw_state = instance.control.save_state().unwrap().unwrap();
     let encoded = encode_state(&raw_state);
     let decoded = decode_state(&encoded).unwrap();
     let restored = instantiate(&plugin, Some(&decoded), 48_000.0, 2, 1024).unwrap();

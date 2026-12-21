@@ -23,7 +23,10 @@ pub trait PluginControl {
     fn value_text(&self, index: usize, value: f32) -> String;
     /// Mirrors a parameter change to the plugin's controller.
     fn set_value(&self, index: usize, value: f32);
-    fn save_state(&self) -> Result<Vec<u8>, String>;
+    /// Returns `Ok(Some(bytes))` when the plugin saved a state payload (even if
+    /// empty), `Ok(None)` when the format or plugin does not support opaque
+    /// state, or `Err` when saving state failed.
+    fn save_state(&self) -> Result<Option<Vec<u8>>, String>;
     /// Deliver pending callbacks on the plugin's control thread.
     fn poll(&self) {}
     /// A runtime error reported by the audio processor.
