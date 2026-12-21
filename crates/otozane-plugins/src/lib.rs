@@ -4,6 +4,7 @@
 pub mod au;
 pub mod clap;
 pub mod jsfx;
+pub mod ladspa;
 pub mod lv2;
 pub mod vst3;
 
@@ -78,6 +79,9 @@ pub fn instantiate_with_params(
         PluginFormat::Lv2 => {
             lv2::instantiate(plugin, state, params, sample_rate, channels, max_block)
         }
+        PluginFormat::Ladspa => {
+            ladspa::instantiate(plugin, state, params, sample_rate, channels, max_block)
+        }
     }
 }
 
@@ -134,13 +138,14 @@ fn isolate_stdout_fds(stdout_fd: i32, stderr_fd: i32) -> Option<std::fs::File> {
     Some(out)
 }
 
-/// Scans the supplied roots, plus CLAP-only roots for CLAP candidates.
+/// Scans the supplied roots, plus format-specific roots for CLAP, LV2, and LADSPA.
 /// A separate helper runs for each native candidate. JSFX metadata is read
 /// in this process without loading the script.
 pub fn scan_dirs(
     dirs: &[std::path::PathBuf],
     clap_dirs: &[std::path::PathBuf],
     lv2_dirs: &[std::path::PathBuf],
+    ladspa_dirs: &[std::path::PathBuf],
     au_components: &[String],
     scanner: &std::path::Path,
     cancelled: impl Fn() -> bool,
@@ -151,6 +156,7 @@ pub fn scan_dirs(
             .iter()
             .chain(clap_dirs)
             .chain(lv2_dirs)
+            .chain(ladspa_dirs)
             .map(|dir| dir.display().to_string())
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -174,6 +180,11 @@ pub fn scan_dirs(
                 .into_iter()
                 .map(|path| (path, PluginFormat::Lv2))
         }))
+        .chain(ladspa_dirs.iter().flat_map(|dir| {
+            ladspa::find_libraries(dir)
+                .into_iter()
+                .map(|path| (path, PluginFormat::Ladspa))
+        }))
         .collect();
     bundles.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
     let mut seen_bundles = std::collections::HashSet::new();
@@ -193,6 +204,9 @@ pub fn scan_dirs(
             }
             PluginFormat::Lv2 => {
                 command.args(["--scan-format", "lv2"]);
+            }
+            PluginFormat::Ladspa => {
+                command.args(["--scan-format", "ladspa"]);
             }
             _ => {
                 command.arg("--scan");
@@ -384,9 +398,15 @@ printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":
         .unwrap();
         std::fs::set_permissions(&scanner, std::fs::Permissions::from_mode(0o700)).unwrap();
 
-        let list = super::scan_dirs(&[dir.path().to_path_buf()], &[], &[], &[], &scanner, || {
-            false
-        })
+        let list = super::scan_dirs(
+            &[dir.path().to_path_buf()],
+            &[],
+            &[],
+            &[],
+            &[],
+            &scanner,
+            || false,
+        )
         .unwrap();
         let formats: Vec<_> = list
             .plugins
