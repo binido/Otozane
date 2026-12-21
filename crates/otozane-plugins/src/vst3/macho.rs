@@ -89,17 +89,27 @@ impl std::fmt::Display for Arch {
 
 /// Checks that the executable at `path` has a loadable slice for `host`.
 pub fn check_file(path: &Path, host: Arch) -> Result<(), String> {
+    host_slice_range(path, host).map(|_| ())
+}
+
+/// Validates the executable at `path` and returns the `(offset, size)` of the
+/// loadable slice matching `host`.
+pub fn host_slice_range(path: &Path, host: Arch) -> Result<(u64, u64), String> {
     let mut file =
         std::fs::File::open(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
     let len = file
         .metadata()
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?
         .len();
-    check(&mut file, len, host)
+    check_slice(&mut file, len, host)
 }
 
 /// Checks a thin or universal Mach-O image of `len` bytes for a slice that runs as `host`.
 pub fn check<R: Read + Seek>(r: &mut R, len: u64, host: Arch) -> Result<(), String> {
+    check_slice(r, len, host).map(|_| ())
+}
+
+fn check_slice<R: Read + Seek>(r: &mut R, len: u64, host: Arch) -> Result<(u64, u64), String> {
     let rebuild =
         |what: String| format!("{what}; install an {host} or universal build of this plugin");
     let mut magic = [0; 4];
@@ -150,9 +160,13 @@ pub fn check<R: Read + Seek>(r: &mut R, len: u64, host: Arch) -> Result<(), Stri
             slice
                 .read_exact(&mut magic)
                 .map_err(|_| format!("the {arch} slice is truncated"))?;
-            thin(&mut slice, magic, host, Some(arch), &rebuild)
+            thin(&mut slice, magic, host, Some(arch), &rebuild)?;
+            Ok((offset, size))
         }
-        _ => thin(r, magic, host, None, &rebuild),
+        _ => {
+            thin(r, magic, host, None, &rebuild)?;
+            Ok((0, len))
+        }
     }
 }
 

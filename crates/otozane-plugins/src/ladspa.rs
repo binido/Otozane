@@ -39,7 +39,7 @@ use module::Module;
 use otozane_core::config::{PluginFormat, PluginRef};
 use otozane_core::param::ParamDesc;
 use otozane_core::protocol::PluginInfo;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ffi::{CStr, OsStr, c_ulong};
 use std::path::{Path, PathBuf};
 
@@ -177,25 +177,31 @@ pub fn scan(path: &Path) -> Result<Vec<PluginInfo>, String> {
     let module = Module::load(path)?;
     let descriptors = module.descriptors()?;
 
+    let mut uid_counts: HashMap<u64, usize> = HashMap::new();
+    for &desc_ptr in &descriptors {
+        // SAFETY: `desc_ptr` is a static descriptor owned by `module`.
+        let desc = unsafe { &*desc_ptr };
+        *uid_counts.entry(desc.unique_id).or_insert(0) += 1;
+    }
+
     let mut infos = Vec::new();
-    let mut seen_uids = HashSet::new();
     let mut first_error = None;
     let sample_rate = otozane_core::SAMPLE_RATE as f32;
 
     for desc_ptr in descriptors {
         // SAFETY: `desc_ptr` is a static descriptor owned by `module`.
         let desc = unsafe { &*desc_ptr };
+        if uid_counts.get(&desc.unique_id).copied().unwrap_or(0) > 1 {
+            first_error.get_or_insert_with(|| {
+                format!(
+                    "LADSPA library repeats descriptor UniqueID '{}'",
+                    desc.unique_id
+                )
+            });
+            continue;
+        }
         match parse_descriptor(desc, sample_rate) {
             Ok(DescriptorFilter::Admitted(meta)) => {
-                if !seen_uids.insert(meta.unique_id) {
-                    first_error.get_or_insert_with(|| {
-                        format!(
-                            "LADSPA library repeats descriptor UniqueID '{}'",
-                            meta.unique_id
-                        )
-                    });
-                    continue;
-                }
                 infos.push(PluginInfo {
                     plugin: PluginRef {
                         format: PluginFormat::Ladspa,
@@ -666,7 +672,10 @@ impl ControlMapping {
             },
         };
 
+        let (orig_min, orig_max) = (min, max);
         // Per ladspa.h, integer bounds may be slightly padded (e.g. [-0.1, 3.1] for {0,1,2,3}).
+        // Keep the original scaled bounds for default interpolation, then round and clamp
+        // the resulting default into the tightened integer range.
         if integer {
             let ceil_min = min.ceil();
             let floor_max = max.floor();
@@ -677,29 +686,30 @@ impl ControlMapping {
         }
 
         let logarithmic = logarithmic_hint && min > 0.0 && max > min;
+        let orig_logarithmic = logarithmic_hint && orig_min > 0.0 && orig_max > orig_min;
 
         let raw_default = match default_hint {
-            LADSPA_HINT_DEFAULT_MINIMUM => min,
-            LADSPA_HINT_DEFAULT_MAXIMUM => max,
+            LADSPA_HINT_DEFAULT_MINIMUM => orig_min,
+            LADSPA_HINT_DEFAULT_MAXIMUM => orig_max,
             LADSPA_HINT_DEFAULT_LOW => {
-                if logarithmic {
-                    (f64::from(min).ln() * 0.75 + f64::from(max).ln() * 0.25).exp() as f32
+                if orig_logarithmic {
+                    (f64::from(orig_min).ln() * 0.75 + f64::from(orig_max).ln() * 0.25).exp() as f32
                 } else {
-                    (f64::from(min) * 0.75 + f64::from(max) * 0.25) as f32
+                    (f64::from(orig_min) * 0.75 + f64::from(orig_max) * 0.25) as f32
                 }
             }
             LADSPA_HINT_DEFAULT_MIDDLE => {
-                if logarithmic {
-                    (f64::from(min).ln() * 0.5 + f64::from(max).ln() * 0.5).exp() as f32
+                if orig_logarithmic {
+                    (f64::from(orig_min).ln() * 0.5 + f64::from(orig_max).ln() * 0.5).exp() as f32
                 } else {
-                    (f64::from(min) * 0.5 + f64::from(max) * 0.5) as f32
+                    (f64::from(orig_min) * 0.5 + f64::from(orig_max) * 0.5) as f32
                 }
             }
             LADSPA_HINT_DEFAULT_HIGH => {
-                if logarithmic {
-                    (f64::from(min).ln() * 0.25 + f64::from(max).ln() * 0.75).exp() as f32
+                if orig_logarithmic {
+                    (f64::from(orig_min).ln() * 0.25 + f64::from(orig_max).ln() * 0.75).exp() as f32
                 } else {
-                    (f64::from(min) * 0.25 + f64::from(max) * 0.75) as f32
+                    (f64::from(orig_min) * 0.25 + f64::from(orig_max) * 0.75) as f32
                 }
             }
             LADSPA_HINT_DEFAULT_0 => 0.0,
@@ -716,13 +726,14 @@ impl ControlMapping {
         };
 
         let mut default_plain = if raw_default.is_finite() {
-            raw_default.clamp(min, max)
+            raw_default
         } else {
             min
         };
         if integer {
-            default_plain = default_plain.round().clamp(min, max);
+            default_plain = default_plain.round();
         }
+        default_plain = default_plain.clamp(min, max);
 
         let mut mapping = Self {
             name,
@@ -748,11 +759,15 @@ impl ControlMapping {
         let max = f64::from(self.max);
         let clamped = f64::from(plain.clamp(self.min, self.max));
         let span = max - min;
-        if span <= f64::from(f32::EPSILON) {
+        if span <= 0.0 {
             return 0.0;
         }
         if self.logarithmic {
-            let ratio = (clamped / min).ln() / (max / min).ln();
+            let denom = (max / min).ln();
+            if denom <= 0.0 || !denom.is_finite() {
+                return 0.0;
+            }
+            let ratio = (clamped / min).ln() / denom;
             return ratio.clamp(0.0, 1.0) as f32;
         }
         ((clamped - min) / span).clamp(0.0, 1.0) as f32
@@ -987,6 +1002,95 @@ mod tests {
         assert!(!bad.logarithmic);
         assert_eq!(bad.denormalize(bad.default_norm), 440.0);
         assert_eq!(bad.denormalize(f32::NAN), 440.0);
+    }
+
+    #[test]
+    fn integer_defaults_interpolate_original_bounds_and_clamp_to_integer_endpoints() {
+        // [-0.1, 2.1] with DEFAULT_LOW: -0.1 * 0.75 + 2.1 * 0.25 = 0.45 -> rounds to 0, not 1.
+        let low = ControlMapping::from_hint(
+            "Step".into(),
+            LadspaPortRangeHint {
+                hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+                    | LADSPA_HINT_BOUNDED_ABOVE
+                    | LADSPA_HINT_INTEGER
+                    | LADSPA_HINT_DEFAULT_LOW,
+                lower_bound: -0.1,
+                upper_bound: 2.1,
+            },
+            48_000.0,
+        );
+        assert_eq!(low.min, 0.0);
+        assert_eq!(low.max, 2.0);
+        assert_eq!(low.denormalize(low.default_norm), 0.0);
+        assert_eq!(low.default_norm, 0.0);
+
+        // [0.4, 3.6] tightens to integer endpoints [1, 3]; MINIMUM (0.4 -> round 0) clamps to 1,
+        // and MAXIMUM (3.6 -> round 4) clamps to 3.
+        let clamped_min = ControlMapping::from_hint(
+            "MinClamp".into(),
+            LadspaPortRangeHint {
+                hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+                    | LADSPA_HINT_BOUNDED_ABOVE
+                    | LADSPA_HINT_INTEGER
+                    | LADSPA_HINT_DEFAULT_MINIMUM,
+                lower_bound: 0.4,
+                upper_bound: 3.6,
+            },
+            48_000.0,
+        );
+        assert_eq!(clamped_min.min, 1.0);
+        assert_eq!(clamped_min.max, 3.0);
+        assert_eq!(clamped_min.denormalize(clamped_min.default_norm), 1.0);
+
+        let clamped_max = ControlMapping::from_hint(
+            "MaxClamp".into(),
+            LadspaPortRangeHint {
+                hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+                    | LADSPA_HINT_BOUNDED_ABOVE
+                    | LADSPA_HINT_INTEGER
+                    | LADSPA_HINT_DEFAULT_MAXIMUM,
+                lower_bound: 0.4,
+                upper_bound: 3.6,
+            },
+            48_000.0,
+        );
+        assert_eq!(clamped_max.denormalize(clamped_max.default_norm), 3.0);
+        assert_eq!(clamped_max.default_norm, 1.0);
+    }
+
+    #[test]
+    fn small_positive_ranges_below_f32_epsilon_preserve_normalization() {
+        let small = ControlMapping::from_hint(
+            "Fine".into(),
+            LadspaPortRangeHint {
+                hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+                    | LADSPA_HINT_BOUNDED_ABOVE
+                    | LADSPA_HINT_DEFAULT_MAXIMUM,
+                lower_bound: 0.0,
+                upper_bound: 1e-8,
+            },
+            48_000.0,
+        );
+        assert_eq!(small.default_norm, 1.0);
+        assert!((small.denormalize(small.default_norm) - 1e-8).abs() < 1e-14);
+        assert!((small.normalize(1e-8) - 1.0).abs() < 1e-6);
+        assert!((small.normalize(5e-9) - 0.5).abs() < 1e-6);
+        assert!((small.denormalize(0.5) - 5e-9).abs() < 1e-14);
+
+        // Zero-width constant range still normalizes cleanly to 0.0 without NaN.
+        let constant = ControlMapping::from_hint(
+            "Const".into(),
+            LadspaPortRangeHint {
+                hint_descriptor: LADSPA_HINT_BOUNDED_BELOW
+                    | LADSPA_HINT_BOUNDED_ABOVE
+                    | LADSPA_HINT_DEFAULT_MAXIMUM,
+                lower_bound: 5.0,
+                upper_bound: 5.0,
+            },
+            48_000.0,
+        );
+        assert_eq!(constant.default_norm, 0.0);
+        assert_eq!(constant.denormalize(0.5), 5.0);
     }
 
     unsafe extern "C" fn dummy_inst(_: *const LadspaDescriptor, _: c_ulong) -> ffi::LadspaHandle {
