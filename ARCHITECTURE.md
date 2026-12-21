@@ -86,13 +86,20 @@ crate compiles to nothing on the other OS.
   The app installs it into `/Library/Audio/Plug-Ins/HAL` with an administrator
   prompt and restarts coreaudiod. The backend finds the device by UID and never
   lists it as an input.
-- **Devices are polled once a second** through `cpal`, ids are Core Audio
-  device UIDs. A stream whose error callback fired (device unplugged or sample
-  rate invalidated) is dropped and recreated on the next 100 ms tick. Transport
-  type (virtual, aggregate) is read from Core Audio directly, "Automatic" skips
-  those. While capture is active, the backend holds an `NSProcessInfo`
-  latency-critical activity (allowing idle system sleep) to prevent App Nap and
-  timer coalescing during prolonged silence.
+- **Devices are polled once a second** directly through Core Audio HAL
+  properties (ids are Core Audio device UIDs, transport type marks virtual and
+  aggregate devices so "Automatic" skips them) without querying every device's
+  format ranges on each poll. A stream whose error callback fired (device
+  unplugged or sample rate invalidated) is dropped and recreated on the next
+  100 ms tick. Each active stream also attaches a Core Audio property watch
+  (`DeviceHasChanged`, `IOStoppedAbnormally`, `Streams`, `StreamConfiguration`,
+  `BufferFrameSize`) backed by a process-lifetime atomic slot; after a 500 ms
+  settle window following HAL reconfiguration bursts (such as Voice Processing
+  aggregate attach/detach), the affected stream is cleanly rebuilt without
+  downgrading a user's preferred input sample rate. While capture is active, the
+  backend holds an `NSProcessInfo` latency-critical activity (allowing idle
+  system sleep) to prevent App Nap and timer coalescing during prolonged
+  silence.
 - **Capture** opens the device at its default rate or the user's preferred
   input sample rate (`Auto`, `44.1 kHz`, or `48 kHz`, falling back to the
   device default when unsupported), takes the first two channels (duplicates a
