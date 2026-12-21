@@ -82,6 +82,31 @@ impl UiSettings {
     }
 }
 
+/// Pending active-profile name change that keeps the existing chain, so `sync`
+/// preserves the 500 ms `last_edit` debounce when that name arrives in `Status`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PendingProfileName {
+    /// Active profile renamed in place (exact target name).
+    Rename(String),
+    /// Current chain saved under a new name (service may add a ` 2`, ` 3`... suffix).
+    SaveAs(String),
+}
+
+impl PendingProfileName {
+    fn matches(&self, name: &str) -> bool {
+        match self {
+            Self::Rename(expected) => name == expected,
+            Self::SaveAs(base) => {
+                name == base
+                    || name
+                        .strip_prefix(base)
+                        .and_then(|rest| rest.strip_prefix(' '))
+                        .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+            }
+        }
+    }
+}
+
 pub struct App {
     client: ServiceClient,
     updates: update::Updater,
@@ -116,6 +141,7 @@ pub struct App {
     pub browser: Option<String>,
     new_profile: String,
     renaming: Option<(String, String)>,
+    pending_profile_name: Option<(PendingProfileName, Instant)>,
     autostart: bool,
     stop_on_close: bool,
     setting_stop_on_close: Option<bool>,
@@ -177,6 +203,7 @@ impl App {
             browser: (std::env::var("OTOZANE_PAGE").as_deref() == Ok("plugins")).then(String::new),
             new_profile: String::new(),
             renaming: None,
+            pending_profile_name: None,
             autostart: client::autostart_enabled(),
             stop_on_close,
             setting_stop_on_close: None,
@@ -188,6 +215,28 @@ impl App {
     }
 
     pub fn send(&mut self, req: Request) {
+        match &req {
+            Request::RenameProfile { from, to } => {
+                if self
+                    .status
+                    .as_ref()
+                    .is_some_and(|st| st.active_profile.eq_ignore_ascii_case(from))
+                {
+                    self.pending_profile_name =
+                        Some((PendingProfileName::Rename(to.clone()), Instant::now()));
+                }
+            }
+            Request::SaveProfileAs { name } => {
+                self.pending_profile_name =
+                    Some((PendingProfileName::SaveAs(name.clone()), Instant::now()));
+            }
+            Request::LoadProfile { .. }
+            | Request::DeleteProfile { .. }
+            | Request::ImportProfile { .. } => {
+                self.pending_profile_name = None;
+            }
+            _ => {}
+        }
         self.client.send(req);
     }
 
@@ -250,6 +299,7 @@ impl App {
             browser: None,
             new_profile: String::new(),
             renaming: None,
+            pending_profile_name: None,
             autostart: false,
             stop_on_close: false,
             setting_stop_on_close: None,
@@ -277,8 +327,17 @@ impl App {
             (s.status.clone(), std::mem::take(&mut s.messages))
         };
         let now = Instant::now();
+        let had_error = errors.iter().any(|(_, is_error)| *is_error);
         for (msg, is_error) in errors {
             self.toasts.push((msg, now, is_error));
+        }
+        if had_error
+            || self
+                .pending_profile_name
+                .as_ref()
+                .is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(5))
+        {
+            self.pending_profile_name = None;
         }
         self.toasts
             .retain(|(_, t, _)| t.elapsed() < Duration::from_secs(5));
@@ -292,11 +351,22 @@ impl App {
             for (hold, level) in self.holds.iter_mut().zip([self.levels.0, self.levels.1]) {
                 *hold = peak_hold(*hold, level, now, decay);
             }
-            let profile_changed = self
+            let prev_profile = self
                 .status
                 .as_ref()
-                .is_none_or(|prev| prev.active_profile != st.active_profile);
-            if profile_changed || self.last_edit.elapsed() > Duration::from_millis(500) {
+                .map(|prev| prev.active_profile.as_str());
+            let profile_changed = prev_profile != Some(st.active_profile.as_str());
+            let name_only_change = profile_changed
+                && prev_profile.is_some()
+                && self
+                    .pending_profile_name
+                    .as_ref()
+                    .is_some_and(|(pending, _)| pending.matches(&st.active_profile));
+            if profile_changed {
+                self.pending_profile_name = None;
+            }
+            let chain_loaded = profile_changed && !name_only_change;
+            if chain_loaded || self.last_edit.elapsed() > Duration::from_millis(500) {
                 self.chain = st.chain.clone();
             }
         } else {
@@ -1027,6 +1097,8 @@ impl App {
                         // Keeps the current profile: switch to a new one, then fill it.
                         let name = unique_name(&self.profiles, "Voice");
                         self.send(Request::SaveProfileAs { name });
+                        // Preset creation replaces the chain, so do not treat it as name-only.
+                        self.pending_profile_name = None;
                         self.send(Request::SetChain { chain });
                     }
                 });
@@ -1833,6 +1905,7 @@ mod tests {
             browser: None,
             new_profile: String::new(),
             renaming: None,
+            pending_profile_name: None,
             autostart: false,
             stop_on_close: false,
             setting_stop_on_close: None,
@@ -1924,11 +1997,90 @@ mod tests {
             diagnostics: Default::default(),
         };
 
-        let (mut app, _rx) = App::for_test(mk_status("ProfileA", initial_chain));
-        // Mark a local edit right before switching profiles (within the 500 ms debounce window).
+        let (mut app, _rx) = App::for_test(mk_status("ProfileA", initial_chain.clone()));
+        // Explicit LoadProfile syncs the new chain immediately within the 500 ms debounce window.
         app.edited();
+        app.send(Request::LoadProfile {
+            name: "ProfileB".into(),
+        });
         app.client.state.lock().unwrap().status = Some(mk_status("ProfileB", next_chain.clone()));
         app.sync();
         assert_eq!(app.chain, next_chain);
+
+        // An unexpected external profile switch also syncs immediately within the 500 ms window.
+        app.edited();
+        app.client.state.lock().unwrap().status =
+            Some(mk_status("ProfileExternal", initial_chain.clone()));
+        app.sync();
+        assert_eq!(app.chain, initial_chain);
+    }
+
+    #[test]
+    fn sync_keeps_debounce_after_rename_and_save_profile_as() {
+        let mk_gain = |db: f32| {
+            let mut gain = EffectConfig::new(1, otozane_core::effects::EffectKind::Gain);
+            gain.params.insert("gain".into(), db);
+            vec![gain]
+        };
+        let mk_status = |profile: &str, chain: Vec<EffectConfig>| Status {
+            version: "0.8.2".into(),
+            capture: CaptureState::Running("Mic".into()),
+            input_device: None,
+            input_sample_rate: None,
+            devices: Vec::new(),
+            virtual_source_ready: true,
+            processing_enabled: true,
+            stop_on_close: false,
+            muted: false,
+            monitoring: false,
+            input_peak: 0.0,
+            output_peak: 0.0,
+            meters: vec![0.0; chain.len()],
+            effects: vec![Default::default(); chain.len()],
+            chain,
+            active_profile: profile.into(),
+            diagnostics: Default::default(),
+        };
+
+        let stale_chain = mk_gain(0.0);
+        let edited_chain = mk_gain(6.0);
+        let (mut app, _rx) = App::for_test(mk_status("ProfileA", stale_chain.clone()));
+
+        // Local parameter edit followed by RenameProfile of the active profile must keep
+        // the 500 ms debounce when an older status arrives with the renamed profile name.
+        app.chain = edited_chain.clone();
+        app.edited();
+        app.send(Request::RenameProfile {
+            from: "ProfileA".into(),
+            to: "ProfileRenamed".into(),
+        });
+        app.client.state.lock().unwrap().status =
+            Some(mk_status("ProfileRenamed", stale_chain.clone()));
+        app.sync();
+        assert_eq!(app.chain, edited_chain);
+
+        // SaveProfileAs (exact name) also preserves the 500 ms debounce.
+        app.edited();
+        app.send(Request::SaveProfileAs {
+            name: "Streaming".into(),
+        });
+        app.client.state.lock().unwrap().status = Some(mk_status("Streaming", stale_chain.clone()));
+        app.sync();
+        assert_eq!(app.chain, edited_chain);
+
+        // SaveProfileAs with collision suffix (` 2`) also preserves the 500 ms debounce.
+        app.edited();
+        app.send(Request::SaveProfileAs {
+            name: "Streaming".into(),
+        });
+        app.client.state.lock().unwrap().status =
+            Some(mk_status("Streaming 2", stale_chain.clone()));
+        app.sync();
+        assert_eq!(app.chain, edited_chain);
+
+        // Once the debounce expires, incoming status updates the chain normally.
+        app.last_edit = Instant::now() - Duration::from_secs(1);
+        app.sync();
+        assert_eq!(app.chain, stale_chain);
     }
 }
