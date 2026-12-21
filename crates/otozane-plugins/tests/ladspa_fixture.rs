@@ -782,3 +782,272 @@ fn dpf_latency_reports_48000_frames_and_aligns_bypass() {
     .unwrap();
     assert!(err.contains("exceeding the 48000-frame limit"), "{err}");
 }
+
+const DUPLICATE_UID_MIXED_C: &str = r#"
+#include <stdlib.h>
+
+typedef float LADSPA_Data;
+typedef int LADSPA_Properties;
+typedef int LADSPA_PortDescriptor;
+typedef int LADSPA_PortRangeHintDescriptor;
+typedef void* LADSPA_Handle;
+
+typedef struct {
+    LADSPA_PortRangeHintDescriptor HintDescriptor;
+    LADSPA_Data LowerBound;
+    LADSPA_Data UpperBound;
+} LADSPA_PortRangeHint;
+
+typedef struct _LADSPA_Descriptor {
+    unsigned long UniqueID;
+    const char* Label;
+    LADSPA_Properties Properties;
+    const char* Name;
+    const char* Maker;
+    const char* Copyright;
+    unsigned long PortCount;
+    const LADSPA_PortDescriptor* PortDescriptors;
+    const char* const* PortNames;
+    const LADSPA_PortRangeHint* PortRangeHints;
+    void* ImplementationData;
+    LADSPA_Handle (*instantiate)(const struct _LADSPA_Descriptor*, unsigned long);
+    void (*connect_port)(LADSPA_Handle, unsigned long, LADSPA_Data*);
+    void (*activate)(LADSPA_Handle);
+    void (*run)(LADSPA_Handle, unsigned long);
+    void (*run_adding)(LADSPA_Handle, unsigned long);
+    void (*set_run_adding_gain)(LADSPA_Handle, LADSPA_Data);
+    void (*deactivate)(LADSPA_Handle);
+    void (*cleanup)(LADSPA_Handle);
+} LADSPA_Descriptor;
+
+typedef struct { const float* in; float* out; } Pass;
+static LADSPA_Handle inst(const LADSPA_Descriptor* d, unsigned long r) {
+    (void)d; (void)r;
+    return calloc(1, sizeof(Pass));
+}
+static void cp(LADSPA_Handle h, unsigned long p, LADSPA_Data* d) {
+    Pass* s = (Pass*)h;
+    if (p == 0) s->in = d;
+    else if (p == 1) s->out = d;
+}
+static void rn(LADSPA_Handle h, unsigned long n) {
+    Pass* s = (Pass*)h;
+    if (!s->in || !s->out) return;
+    for (unsigned long i = 0; i < n; ++i) s->out[i] = s->in[i];
+}
+static void cl(LADSPA_Handle h) { free(h); }
+
+static const LADSPA_PortDescriptor fx_ports[2] = { 0x1 | 0x8, 0x2 | 0x8 };
+static const char* const fx_names[2] = { "In", "Out" };
+static const LADSPA_PortRangeHint fx_hints[2] = { {0,0,1}, {0,0,1} };
+
+static const LADSPA_PortDescriptor gen_ports[1] = { 0x2 | 0x8 };
+static const char* const gen_names[1] = { "Out" };
+static const LADSPA_PortRangeHint gen_hints[1] = { {0,0,1} };
+
+/* 50001: duplicated across two admitted audio effects */
+static const LADSPA_Descriptor dup_fx_a = {
+    50001, "dup_a", 4, "Dup FX A", "Otozane", "MIT",
+    2, fx_ports, fx_names, fx_hints, NULL, inst, cp, NULL, rn, NULL, NULL, NULL, cl
+};
+static const LADSPA_Descriptor dup_fx_b = {
+    50001, "dup_b", 4, "Dup FX B", "Otozane", "MIT",
+    2, fx_ports, fx_names, fx_hints, NULL, inst, cp, NULL, rn, NULL, NULL, NULL, cl
+};
+/* 50002: duplicated across one admitted audio effect and one filtered-out generator */
+static const LADSPA_Descriptor dup_mixed_fx = {
+    50002, "dup_m_fx", 4, "Dup Mixed FX", "Otozane", "MIT",
+    2, fx_ports, fx_names, fx_hints, NULL, inst, cp, NULL, rn, NULL, NULL, NULL, cl
+};
+static const LADSPA_Descriptor dup_mixed_gen = {
+    50002, "dup_m_gen", 4, "Dup Mixed Gen", "Otozane", "MIT",
+    1, gen_ports, gen_names, gen_hints, NULL, inst, cp, NULL, rn, NULL, NULL, NULL, cl
+};
+/* 50003: unique valid audio effect */
+static const LADSPA_Descriptor unique_fx = {
+    50003, "unique_fx", 4, "Unique FX", "Otozane", "MIT",
+    2, fx_ports, fx_names, fx_hints, NULL, inst, cp, NULL, rn, NULL, NULL, NULL, cl
+};
+
+__attribute__((visibility("default")))
+const LADSPA_Descriptor* ladspa_descriptor(unsigned long index) {
+    switch (index) {
+        case 0: return &dup_fx_a;
+        case 1: return &dup_fx_b;
+        case 2: return &dup_mixed_fx;
+        case 3: return &dup_mixed_gen;
+        case 4: return &unique_fx;
+        default: return NULL;
+    }
+}
+"#;
+
+const DUPLICATE_UID_ONLY_C: &str = r#"
+#include <stdlib.h>
+typedef float LADSPA_Data;
+typedef int LADSPA_Properties;
+typedef int LADSPA_PortDescriptor;
+typedef int LADSPA_PortRangeHintDescriptor;
+typedef void* LADSPA_Handle;
+typedef struct { LADSPA_PortRangeHintDescriptor h; LADSPA_Data l; LADSPA_Data u; } LADSPA_PortRangeHint;
+typedef struct _LADSPA_Descriptor {
+    unsigned long UniqueID; const char* Label; LADSPA_Properties Properties;
+    const char* Name; const char* Maker; const char* Copyright;
+    unsigned long PortCount; const LADSPA_PortDescriptor* PortDescriptors;
+    const char* const* PortNames; const LADSPA_PortRangeHint* PortRangeHints;
+    void* ImplementationData;
+    LADSPA_Handle (*instantiate)(const struct _LADSPA_Descriptor*, unsigned long);
+    void (*connect_port)(LADSPA_Handle, unsigned long, LADSPA_Data*);
+    void (*activate)(LADSPA_Handle); void (*run)(LADSPA_Handle, unsigned long);
+    void (*run_adding)(LADSPA_Handle, unsigned long);
+    void (*set_run_adding_gain)(LADSPA_Handle, LADSPA_Data);
+    void (*deactivate)(LADSPA_Handle); void (*cleanup)(LADSPA_Handle);
+} LADSPA_Descriptor;
+static LADSPA_Handle inst(const LADSPA_Descriptor* d, unsigned long r) { (void)d; (void)r; return calloc(1, 8); }
+static void cp(LADSPA_Handle h, unsigned long p, LADSPA_Data* d) { (void)h; (void)p; (void)d; }
+static void rn(LADSPA_Handle h, unsigned long n) { (void)h; (void)n; }
+static void cl(LADSPA_Handle h) { free(h); }
+static const LADSPA_PortDescriptor p[2] = { 0x1 | 0x8, 0x2 | 0x8 };
+static const char* const n[2] = { "In", "Out" };
+static const LADSPA_PortRangeHint h[2] = { {0,0,1}, {0,0,1} };
+static const LADSPA_Descriptor d1 = { 50099, "a", 4, "A", "Otozane", "MIT", 2, p, n, h, NULL, inst, cp, NULL, rn, NULL, NULL, NULL, cl };
+static const LADSPA_Descriptor d2 = { 50099, "b", 4, "B", "Otozane", "MIT", 2, p, n, h, NULL, inst, cp, NULL, rn, NULL, NULL, NULL, cl };
+__attribute__((visibility("default")))
+const LADSPA_Descriptor* ladspa_descriptor(unsigned long index) {
+    return index == 0 ? &d1 : (index == 1 ? &d2 : NULL);
+}
+"#;
+
+const ABORTING_NON_LADSPA_C: &str = r#"
+#include <stdlib.h>
+
+__attribute__((constructor))
+static void must_not_run_on_non_ladspa_library(void) {
+    abort();
+}
+
+__attribute__((visibility("default")))
+int unrelated_library_symbol(void) {
+    return 7;
+}
+"#;
+
+#[test]
+fn ladspa_duplicate_unique_id_is_rejected_consistently_with_find_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let mixed = compile_lib(dir.path(), "dup_mixed", DUPLICATE_UID_MIXED_C, None);
+
+    // `scan` must omit both 50001 (admitted+admitted duplicate) and 50002 (admitted+generator duplicate)
+    // and publish only the unique valid descriptor 50003.
+    let scanned = ladspa::scan(&mixed).unwrap();
+    let uids: Vec<&str> = scanned.iter().map(|i| i.plugin.uid.as_str()).collect();
+    assert_eq!(uids, ["50003"], "scanned: {scanned:?}");
+
+    // The advertised plugin instantiates cleanly.
+    let _inst = instantiate(&scanned[0].plugin, None, 48_000.0, 1, 1024).unwrap();
+
+    // Direct instantiation of either duplicated UID fails consistently.
+    for dup_uid in ["50001", "50002"] {
+        let err = instantiate(
+            &PluginRef {
+                format: PluginFormat::Ladspa,
+                path: mixed.to_string_lossy().into_owned(),
+                uid: dup_uid.into(),
+                name: "Dup".into(),
+                vendor: String::new(),
+            },
+            None,
+            48_000.0,
+            1,
+            1024,
+        )
+        .err()
+        .unwrap();
+        assert!(err.contains("duplicate UniqueID"), "{dup_uid}: {err}");
+    }
+
+    // A library containing only duplicate UIDs surfaces the duplicate error from `scan`.
+    let only_dup = compile_lib(dir.path(), "dup_only", DUPLICATE_UID_ONLY_C, None);
+    let err = ladspa::scan(&only_dup).unwrap_err();
+    assert!(err.contains("repeats descriptor UniqueID '50099'"), "{err}");
+}
+
+#[test]
+fn ladspa_pre_dlopen_symbol_check_blocks_non_ladspa_constructors_and_accepts_stripped() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // Non-LADSPA library with an aborting constructor must be rejected BEFORE dlopen.
+    let non_ladspa = compile_lib(dir.path(), "abort_ctor", ABORTING_NON_LADSPA_C, None);
+    let scan_err = ladspa::scan(&non_ladspa).unwrap_err();
+    assert!(scan_err.contains("missing ladspa_descriptor"), "{scan_err}");
+    let load_err = instantiate(
+        &PluginRef {
+            format: PluginFormat::Ladspa,
+            path: non_ladspa.to_string_lossy().into_owned(),
+            uid: "1".into(),
+            name: "AbortCtor".into(),
+            vendor: String::new(),
+        },
+        None,
+        48_000.0,
+        1,
+        1024,
+    )
+    .err()
+    .unwrap();
+    assert!(load_err.contains("missing ladspa_descriptor"), "{load_err}");
+
+    // Stripped valid LADSPA library must still pass pre-dlopen validation and load cleanly.
+    let stripped = compile_lib(dir.path(), "stripped_valid", TEST_LADSPA_C, None);
+    let mut strip_cmd = Command::new("strip");
+    if cfg!(target_os = "macos") {
+        strip_cmd.arg("-x");
+    } else {
+        strip_cmd.arg("--strip-unneeded");
+    }
+    let status = strip_cmd.arg(&stripped).status().unwrap();
+    assert!(status.success(), "strip failed: {status}");
+    let scanned = ladspa::scan(&stripped).unwrap();
+    assert_eq!(scanned.len(), 3);
+    let _inst = instantiate(&scanned[0].plugin, None, 48_000.0, 1, 1024).unwrap();
+
+    // On macOS arm64, also verify universal Mach-O host-slice symbol inspection via `lipo`.
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        let arm_good = compile_lib(dir.path(), "uni_arm_good", TEST_LADSPA_C, Some("arm64"));
+        let x86_good = compile_lib(dir.path(), "uni_x86_good", TEST_LADSPA_C, Some("x86_64"));
+        let uni_good = dir.path().join("uni_good.dylib");
+        let status = Command::new("lipo")
+            .args(["-create"])
+            .arg(&arm_good)
+            .arg(&x86_good)
+            .args(["-output"])
+            .arg(&uni_good)
+            .status()
+            .unwrap();
+        assert!(status.success(), "lipo failed: {status}");
+        let scanned = ladspa::scan(&uni_good).unwrap();
+        assert_eq!(scanned.len(), 3);
+
+        // Universal library where x86_64 exports ladspa_descriptor, but arm64 slice does NOT
+        // (and carries an aborting constructor): host-slice check must reject before dlopen.
+        let arm_bad = compile_lib(
+            dir.path(),
+            "uni_arm_bad",
+            ABORTING_NON_LADSPA_C,
+            Some("arm64"),
+        );
+        let uni_bad = dir.path().join("uni_bad.dylib");
+        let status = Command::new("lipo")
+            .args(["-create"])
+            .arg(&arm_bad)
+            .arg(&x86_good)
+            .args(["-output"])
+            .arg(&uni_bad)
+            .status()
+            .unwrap();
+        assert!(status.success(), "lipo failed: {status}");
+        let err = ladspa::scan(&uni_bad).unwrap_err();
+        assert!(err.contains("missing ladspa_descriptor"), "{err}");
+    }
+}
