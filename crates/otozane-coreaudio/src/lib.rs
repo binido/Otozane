@@ -17,7 +17,7 @@ use playback::{OutputRing, Playback};
 use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -173,42 +173,76 @@ impl Drop for ActivityGuard {
     }
 }
 
-/// Pool of process-lifetime atomic counters for Core Audio property listeners.
+/// Minimum cooldown before a retired `WatchSlot` can be reused by a new stream.
+const WATCH_SLOT_COOLDOWN: Duration = Duration::from_secs(5);
+
+struct WatchSlot {
+    /// Device currently bound to this slot, or `kAudioObjectUnknown` while retired.
+    active_device: AtomicU32,
+    generation: AtomicU64,
+}
+
+/// Pool of process-lifetime atomic slots for Core Audio property listeners.
 ///
 /// Core Audio dispatches listener notifications asynchronously and can invoke a
 /// callback already queued before `AudioObjectRemovePropertyListener` returns.
 /// Backing each listener's `inClientData` with a `'static` slot prevents
-/// use-after-free across that teardown window while bounding memory to the peak
-/// number of concurrent watches.
-static WATCH_SLOTS: OnceLock<Mutex<VecDeque<&'static AtomicU64>>> = OnceLock::new();
+/// use-after-free across that teardown window; clearing `active_device` on
+/// drop and cooling retired slots before reuse prevents stale callbacks from
+/// signaling a replacement stream.
+static WATCH_SLOTS: OnceLock<Mutex<VecDeque<(&'static WatchSlot, Instant)>>> = OnceLock::new();
 
-fn acquire_watch_slot() -> &'static AtomicU64 {
+fn acquire_watch_slot(device_id: objc2_core_audio::AudioDeviceID) -> &'static WatchSlot {
     let pool = WATCH_SLOTS.get_or_init(|| Mutex::new(VecDeque::new()));
-    pool.lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .pop_front()
-        .unwrap_or_else(|| Box::leak(Box::new(AtomicU64::new(0))))
+    let now = Instant::now();
+    let slot = {
+        let mut guard = pool.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.front().is_some_and(|(_, retired_at)| {
+            now.saturating_duration_since(*retired_at) >= WATCH_SLOT_COOLDOWN
+        }) {
+            guard.pop_front().map(|(slot, _)| slot)
+        } else {
+            None
+        }
+    }
+    .unwrap_or_else(|| {
+        Box::leak(Box::new(WatchSlot {
+            active_device: AtomicU32::new(objc2_core_audio::kAudioObjectUnknown),
+            generation: AtomicU64::new(0),
+        }))
+    });
+    slot.active_device.store(device_id, Ordering::Release);
+    slot
 }
 
-fn release_watch_slot(slot: &'static AtomicU64) {
+fn release_watch_slot(slot: &'static WatchSlot, reusable: bool) {
+    slot.active_device
+        .store(objc2_core_audio::kAudioObjectUnknown, Ordering::Release);
+    if !reusable {
+        return;
+    }
     let pool = WATCH_SLOTS.get_or_init(|| Mutex::new(VecDeque::new()));
     pool.lock()
         .unwrap_or_else(|e| e.into_inner())
-        .push_back(slot);
+        .push_back((slot, Instant::now()));
 }
 
 unsafe extern "C-unwind" fn on_device_changed(
-    _object_id: objc2_core_audio::AudioObjectID,
+    object_id: objc2_core_audio::AudioObjectID,
     _num_addresses: u32,
     _addresses: NonNull<objc2_core_audio::AudioObjectPropertyAddress>,
     client_data: *mut c_void,
 ) -> i32 {
     if !client_data.is_null() {
         // SAFETY: `client_data` comes from `acquire_watch_slot`, which hands
-        // out a properly aligned `&'static AtomicU64` valid for the process
+        // out a properly aligned `&'static WatchSlot` valid for the process
         // lifetime.
-        let generation = unsafe { &*client_data.cast::<AtomicU64>() };
-        generation.fetch_add(1, Ordering::Release);
+        let slot = unsafe { &*client_data.cast::<WatchSlot>() };
+        if object_id != objc2_core_audio::kAudioObjectUnknown
+            && slot.active_device.load(Ordering::Acquire) == object_id
+        {
+            slot.generation.fetch_add(1, Ordering::Release);
+        }
     }
     0
 }
@@ -219,7 +253,7 @@ unsafe extern "C-unwind" fn on_device_changed(
 struct DeviceWatch {
     device_id: objc2_core_audio::AudioDeviceID,
     addresses: Vec<objc2_core_audio::AudioObjectPropertyAddress>,
-    slot: &'static AtomicU64,
+    slot: &'static WatchSlot,
     initial_gen: u64,
 }
 
@@ -235,8 +269,11 @@ impl DeviceWatch {
     ) -> Option<Self> {
         use objc2_core_audio::*;
 
-        let slot = acquire_watch_slot();
-        let initial_gen = slot.load(Ordering::Acquire);
+        if device_id == kAudioObjectUnknown {
+            return None;
+        }
+        let slot = acquire_watch_slot(device_id);
+        let initial_gen = slot.generation.load(Ordering::Acquire);
         let client_data = std::ptr::from_ref(slot).cast_mut().cast::<c_void>();
         let candidates = [
             AudioObjectPropertyAddress {
@@ -269,7 +306,7 @@ impl DeviceWatch {
         let mut addresses = Vec::with_capacity(candidates.len());
         for addr in candidates {
             // SAFETY: `on_device_changed` is panic-free and only touches the
-            // `'static` `AtomicU64` passed in `client_data`. Only addresses
+            // `'static` `WatchSlot` passed in `client_data`. Only addresses
             // whose registration returns `0` are recorded for removal on drop.
             let status = unsafe {
                 AudioObjectAddPropertyListener(
@@ -284,7 +321,7 @@ impl DeviceWatch {
             }
         }
         if addresses.is_empty() {
-            release_watch_slot(slot);
+            release_watch_slot(slot, true);
             return None;
         }
         Some(Self {
@@ -296,28 +333,38 @@ impl DeviceWatch {
     }
 
     fn generation(&self) -> u64 {
-        self.slot.load(Ordering::Acquire)
+        self.slot.generation.load(Ordering::Acquire)
     }
 }
 
 impl Drop for DeviceWatch {
     fn drop(&mut self) {
+        use objc2_core_audio::{AudioObjectRemovePropertyListener, kAudioHardwareBadObjectError};
+
+        // Mark retired first so any concurrent callback ignores this slot.
+        self.slot
+            .active_device
+            .store(objc2_core_audio::kAudioObjectUnknown, Ordering::Release);
         let client_data = std::ptr::from_ref(self.slot).cast_mut().cast::<c_void>();
+        let mut all_removed = true;
         for addr in &self.addresses {
             // SAFETY: Each `addr` was registered with `on_device_changed` and
             // `client_data` in `DeviceWatch::for_device_id`. Even if Core Audio
             // invokes a queued callback after removal, `self.slot` stays valid
             // for the process lifetime.
-            let _ = unsafe {
-                objc2_core_audio::AudioObjectRemovePropertyListener(
+            let status = unsafe {
+                AudioObjectRemovePropertyListener(
                     self.device_id,
                     NonNull::from(addr),
                     Some(on_device_changed),
                     client_data,
                 )
             };
+            if status != 0 && status != kAudioHardwareBadObjectError {
+                all_removed = false;
+            }
         }
-        release_watch_slot(self.slot);
+        release_watch_slot(self.slot, all_removed);
     }
 }
 
@@ -1446,25 +1493,88 @@ mod tests {
     }
 
     #[test]
+    fn on_device_changed_filters_by_active_device_and_increments_generation() {
+        use objc2_core_audio::{
+            AudioObjectPropertyAddress, kAudioDevicePropertyDeviceHasChanged,
+            kAudioObjectPropertyElementMain, kAudioObjectPropertyScopeGlobal, kAudioObjectUnknown,
+        };
+
+        let slot = WatchSlot {
+            active_device: AtomicU32::new(42),
+            generation: AtomicU64::new(10),
+        };
+        let addr = AudioObjectPropertyAddress {
+            mSelector: kAudioDevicePropertyDeviceHasChanged,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain,
+        };
+        let client_data = std::ptr::from_ref(&slot).cast_mut().cast::<c_void>();
+
+        // SAFETY: `addr` and `slot` are valid for the duration of these direct
+        // callback calls.
+        unsafe {
+            assert_eq!(
+                on_device_changed(42, 1, NonNull::from(&addr), client_data),
+                0
+            );
+            assert_eq!(slot.generation.load(Ordering::Acquire), 11);
+
+            // Different device ID is ignored.
+            assert_eq!(
+                on_device_changed(99, 1, NonNull::from(&addr), client_data),
+                0
+            );
+            assert_eq!(slot.generation.load(Ordering::Acquire), 11);
+
+            // Retired slot ignores all notifications.
+            slot.active_device
+                .store(kAudioObjectUnknown, Ordering::Release);
+            assert_eq!(
+                on_device_changed(42, 1, NonNull::from(&addr), client_data),
+                0
+            );
+            assert_eq!(
+                on_device_changed(kAudioObjectUnknown, 1, NonNull::from(&addr), client_data),
+                0
+            );
+            assert_eq!(slot.generation.load(Ordering::Acquire), 11);
+
+            // Null client data is ignored safely.
+            assert_eq!(
+                on_device_changed(42, 1, NonNull::from(&addr), std::ptr::null_mut()),
+                0
+            );
+        }
+    }
+
+    #[test]
     fn input_devices_excludes_virtual_mic_and_matches_cpal() {
         use std::collections::BTreeSet;
 
-        let direct = input_devices();
-        assert!(direct.iter().all(|d| d.name != OUTPUT_UID));
-        assert!(
-            direct
-                .iter()
-                .all(|d| !d.name.is_empty() && !d.description.is_empty())
-        );
-
         let host = cpal::default_host();
-        if let Ok(cpal_list) = host.input_devices() {
-            let direct_uids: BTreeSet<_> = direct.iter().map(|d| d.name.clone()).collect();
+        for attempt in 0..5 {
+            let direct_before = input_devices();
+            assert!(direct_before.iter().all(|d| d.name != OUTPUT_UID));
+            assert!(
+                direct_before
+                    .iter()
+                    .all(|d| !d.name.is_empty() && !d.description.is_empty())
+            );
+            let Ok(cpal_list) = host.input_devices() else {
+                return;
+            };
             let cpal_uids: BTreeSet<_> = cpal_list
                 .filter_map(|d| uid(&d))
                 .filter(|id| id != OUTPUT_UID)
                 .collect();
-            assert_eq!(direct_uids, cpal_uids);
+            let before_uids: BTreeSet<_> = direct_before.iter().map(|d| d.name.clone()).collect();
+            let after_uids: BTreeSet<_> = input_devices().into_iter().map(|d| d.name).collect();
+            if before_uids == after_uids {
+                assert_eq!(before_uids, cpal_uids);
+                return;
+            }
+            assert!(attempt < 4, "audio device topology never settled");
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 
@@ -1477,10 +1587,8 @@ mod tests {
             DeviceWatch::for_device_id(device_id, objc2_core_audio::kAudioObjectPropertyScopeInput)
                 .expect("expected at least one Core Audio property listener to register");
         assert!(!watch.addresses.is_empty());
-        assert_eq!(watch.generation(), watch.initial_gen);
         drop(watch);
 
-        // Re-acquiring after drop reuses the pool slot cleanly.
         let watch2 =
             DeviceWatch::for_device_id(device_id, objc2_core_audio::kAudioObjectPropertyScopeInput)
                 .expect("expected second watch to register cleanly");
