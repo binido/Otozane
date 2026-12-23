@@ -3,6 +3,37 @@
 Every release has a section here. The release workflow publishes the section
 for the tagged version as the GitHub release notes and fails if it is missing.
 
+## 0.9.0 - 2026-12-23
+
+### New
+
+- **LADSPA plugins.** Linux and Apple Silicon macOS now support native LADSPA
+  1.1 audio effects alongside VST3, CLAP, Audio Unit, LV2, and JSFX plugins.
+  Otozane scans `~/.ladspa`, `/usr/local/lib/ladspa`, and `/usr/lib/ladspa` (or
+  `LADSPA_PATH` when set) plus configured `plugin_dirs` in isolated helper
+  processes, and stores parameter values in profiles.
+- **Unavailable plugin preservation and cards.** When a profile references a
+  missing, incompatible, or failed plugin, Otozane now keeps the slot and its
+  saved parameters and state intact across chain edits, reorders, profile
+  saves, and imports, and displays an unavailable effect card with its format
+  badge and diagnostic message while the rest of the chain keeps running.
+
+### Fixed
+
+- **macOS microphone level drop during calls.** Coordinated Core Audio
+  reconfiguration settlement between the physical microphone and **Otozane
+  Microphone** so capture rebuilds after Voice Processing (`VPAU`) releases
+  `AudioDeviceDuck` on duplex audio interfaces, preventing macOS from latching
+  the input stream at around −30 dB when joining a call.
+- **Plugin discovery and profile restoration.** Excluded non-audio LV2 plugins
+  before validating required ports, preserved diagnostics for LV2 plugins with
+  untyped ports, ensured explicit parameter values apply when restoring VST3
+  and JSFX plugins, distinguished unsupported plugin state from empty state
+  payloads, and kept edit debounce intact on name-only profile renames and
+  save-as operations.
+
+**Full diff**: https://github.com/binido/Otozane/compare/v0.8.2...v0.9.0
+
 ## 0.8.2 - 2026-12-21
 
 ### Fixed
