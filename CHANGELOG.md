@@ -20,11 +20,12 @@ for the tagged version as the GitHub release notes and fails if it is missing.
 
 ### Fixed
 
-- **macOS microphone level drop during calls.** Coordinated Core Audio
-  reconfiguration settlement between the physical microphone and **Otozane
-  Microphone** so capture rebuilds after Voice Processing (`VPAU`) releases
-  `AudioDeviceDuck` on duplex audio interfaces, preventing macOS from latching
-  the input stream at around −30 dB when joining a call.
+- **macOS microphone level drop during calls.** Added a longer capture
+  reconfiguration settle window (1.5 s) and deferred pending capture rebuilds
+  while **Otozane Microphone** is still reconfiguring, giving Voice Processing
+  (`VPAU`) time to finish aggregate-device setup and release `AudioDeviceDuck`
+  on duplex audio interfaces so macOS does not latch the input stream around
+  −30 dB when joining a call.
 - **Plugin discovery and profile restoration.** Excluded non-audio LV2 plugins
   before validating required ports, preserved diagnostics for LV2 plugins with
   untyped ports, ensured explicit parameter values apply when restoring VST3
