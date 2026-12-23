@@ -37,10 +37,17 @@ const RING_FRAMES: usize = 24_000;
 const CHUNK_FRAMES: usize = 1024;
 const SCRATCH_FRAMES: usize = CHUNK_FRAMES * RATE as usize / 8000 + 2;
 /// Settle window after Core Audio device reconfiguration notifications before
-/// rebuilding streams. `HALS_PlugInDevice::HandlePlugIn_RequestConfigChange`
+/// rebuilding output or monitor streams. `HALS_PlugInDevice::HandlePlugIn_RequestConfigChange`
 /// pauses and restarts device IO over ~150-400 ms (for example when Voice
 /// Processing / VPAU attaches or detaches an aggregate device).
 const RECONFIG_DEBOUNCE: Duration = Duration::from_millis(500);
+/// Longer settle window for capture streams. When Voice Processing / VPAU
+/// configures an aggregate device on macOS, it ducks duplex hardware via
+/// `AudioDeviceDuck` across both physical-input and virtual-mic config changes.
+/// Starting Core Audio input IO on a duplex device while another process has
+/// ducked it permanently latches the input IO work loop at ~-30 dB until
+/// capture is restarted after unducking.
+const CAPTURE_RECONFIG_DEBOUNCE: Duration = Duration::from_millis(1500);
 
 /// Id of the virtual microphone. The service rejects it as an input.
 pub fn virtual_node_name() -> &'static str {
@@ -373,26 +380,42 @@ impl Drop for DeviceWatch {
 struct ReconfigDebounce {
     seen_gen: u64,
     pending_since: Option<Instant>,
+    settle: Duration,
 }
 
 impl ReconfigDebounce {
-    fn new(initial_gen: u64) -> Self {
+    fn new(initial_gen: u64, settle: Duration) -> Self {
         Self {
             seen_gen: initial_gen,
             pending_since: None,
+            settle,
         }
     }
 
-    fn poll(&mut self, current_gen: u64, now: Instant) -> bool {
+    /// Records a newly observed notification generation and resets the settle
+    /// timer. Returns `true` when the generation advanced.
+    fn observe(&mut self, current_gen: u64, now: Instant) -> bool {
         if current_gen != self.seen_gen {
             self.seen_gen = current_gen;
             self.pending_since = Some(now);
-            return false;
+            return true;
         }
+        false
+    }
+
+    /// Extends an active settle window without arming an idle one.
+    fn defer(&mut self, now: Instant) {
+        if self.pending_since.is_some() {
+            self.pending_since = Some(now);
+        }
+    }
+
+    /// Returns `true` once a pending burst has stayed quiet for `self.settle`.
+    fn is_ready(&mut self, now: Instant) -> bool {
         let Some(since) = self.pending_since else {
             return false;
         };
-        if now.saturating_duration_since(since) >= RECONFIG_DEBOUNCE {
+        if now.saturating_duration_since(since) >= self.settle {
             self.pending_since = None;
             return true;
         }
@@ -417,14 +440,27 @@ struct Running {
 }
 
 impl Running {
-    fn poll_reconfigure(&mut self, now: Instant) -> bool {
+    fn observe_reconfigure(&mut self, now: Instant) -> bool {
         if self.needs_rebuild {
-            return true;
+            return false;
         }
         let Some(watch) = &self.watch else {
             return false;
         };
-        if self.reconfig.poll(watch.generation(), now) {
+        self.reconfig.observe(watch.generation(), now)
+    }
+
+    fn defer_reconfigure(&mut self, now: Instant) {
+        if !self.needs_rebuild {
+            self.reconfig.defer(now);
+        }
+    }
+
+    fn ready_to_reconfigure(&mut self, now: Instant) -> bool {
+        if self.needs_rebuild {
+            return true;
+        }
+        if self.reconfig.is_ready(now) {
             self.needs_rebuild = true;
             return true;
         }
@@ -505,12 +541,29 @@ fn run(
                 }
                 last_cycles = cycles;
                 let now = Instant::now();
+                if let Some(capture) = m.capture.as_mut() {
+                    capture.observe_reconfigure(now);
+                }
+                let output_changed = m
+                    .output
+                    .as_mut()
+                    .is_some_and(|s| s.observe_reconfigure(now));
+                if let Some(monitor) = m.monitor.as_mut() {
+                    monitor.observe_reconfigure(now);
+                }
+                // VPAU configures the physical device and then the virtual mic
+                // under the same `AudioDeviceDuck` window. Defer a pending
+                // capture rebuild whenever the virtual mic is still changing so
+                // capture restarts after unducking.
+                if output_changed && let Some(capture) = m.capture.as_mut() {
+                    capture.defer_reconfigure(now);
+                }
                 let mut needs_reconcile = false;
                 for stream in [&mut m.capture, &mut m.output, &mut m.monitor]
                     .into_iter()
                     .flatten()
                 {
-                    if stream.poll_reconfigure(now) || stream.failed.load(Ordering::Relaxed) {
+                    if stream.ready_to_reconfigure(now) || stream.failed.load(Ordering::Relaxed) {
                         needs_reconcile = true;
                     }
                 }
@@ -996,6 +1049,7 @@ fn play(
     stream: cpal::Stream,
     uid: String,
     scope: objc2_core_audio::AudioObjectPropertyScope,
+    settle: Duration,
     requested_rate: Option<u32>,
     switched_rate: bool,
     failed: Arc<AtomicBool>,
@@ -1009,7 +1063,7 @@ fn play(
         switched_rate,
         failed,
         needs_rebuild: false,
-        reconfig: ReconfigDebounce::new(initial_gen),
+        reconfig: ReconfigDebounce::new(initial_gen, settle),
         watch,
         _stream: stream,
     })
@@ -1138,6 +1192,7 @@ fn build_capture_stream(
         stream,
         uid(device).unwrap_or_default(),
         objc2_core_audio::kAudioObjectPropertyScopeInput,
+        CAPTURE_RECONFIG_DEBOUNCE,
         requested_rate,
         switched_rate,
         failed,
@@ -1228,6 +1283,7 @@ fn create_output(device: &cpal::Device, shared: &Shared) -> Result<Running, Stri
         stream,
         OUTPUT_UID.into(),
         objc2_core_audio::kAudioObjectPropertyScopeOutput,
+        RECONFIG_DEBOUNCE,
         None,
         false,
         failed,
@@ -1285,6 +1341,7 @@ fn create_monitor(device: &cpal::Device, shared: &Shared) -> Result<Running, Str
         stream,
         uid(device).unwrap_or_default(),
         objc2_core_audio::kAudioObjectPropertyScopeOutput,
+        RECONFIG_DEBOUNCE,
         None,
         false,
         failed,
@@ -1431,26 +1488,64 @@ mod tests {
     #[test]
     fn reconfig_debounce_waits_for_burst_to_settle() {
         let t0 = Instant::now();
-        let mut d = ReconfigDebounce::new(7);
-        assert!(!d.poll(7, t0));
-        assert!(!d.poll(7, t0 + RECONFIG_DEBOUNCE * 2));
+        let mut d = ReconfigDebounce::new(7, RECONFIG_DEBOUNCE);
+        assert!(!d.observe(7, t0));
+        assert!(!d.is_ready(t0));
+        assert!(!d.is_ready(t0 + RECONFIG_DEBOUNCE * 2));
 
         // First notification starts the settle window.
-        assert!(!d.poll(8, t0));
-        assert!(!d.poll(8, t0 + RECONFIG_DEBOUNCE - Duration::from_millis(1)));
+        assert!(d.observe(8, t0));
+        assert!(!d.is_ready(t0 + RECONFIG_DEBOUNCE - Duration::from_millis(1)));
 
         // A follow-up notification in the same burst resets the timer.
         let t1 = t0 + Duration::from_millis(300);
-        assert!(!d.poll(9, t1));
-        assert!(!d.poll(9, t1 + RECONFIG_DEBOUNCE - Duration::from_millis(1)));
-        assert!(d.poll(9, t1 + RECONFIG_DEBOUNCE));
+        assert!(d.observe(9, t1));
+        assert!(!d.is_ready(t1 + RECONFIG_DEBOUNCE - Duration::from_millis(1)));
+        assert!(d.is_ready(t1 + RECONFIG_DEBOUNCE));
 
         // Fires once per settled burst until generation advances again.
-        assert!(!d.poll(9, t1 + RECONFIG_DEBOUNCE * 3));
+        assert!(!d.observe(9, t1 + RECONFIG_DEBOUNCE * 3));
+        assert!(!d.is_ready(t1 + RECONFIG_DEBOUNCE * 3));
 
         let t2 = t1 + Duration::from_secs(2);
-        assert!(!d.poll(10, t2));
-        assert!(d.poll(10, t2 + RECONFIG_DEBOUNCE));
+        assert!(d.observe(10, t2));
+        assert!(d.is_ready(t2 + RECONFIG_DEBOUNCE));
+    }
+
+    #[test]
+    fn reconfig_debounce_defer_extends_pending_capture_until_output_settles() {
+        let t0 = Instant::now();
+        let mut capture = ReconfigDebounce::new(1, CAPTURE_RECONFIG_DEBOUNCE);
+        let mut output = ReconfigDebounce::new(1, RECONFIG_DEBOUNCE);
+
+        // An output-only change never arms an idle capture rebuild.
+        assert!(output.observe(2, t0));
+        capture.defer(t0);
+        assert!(!capture.is_ready(t0 + CAPTURE_RECONFIG_DEBOUNCE * 2));
+        assert!(output.is_ready(t0 + RECONFIG_DEBOUNCE));
+
+        // Simulate VPAU: physical capture changes first, then virtual mic changes
+        // ~500 ms later while AudioDeviceDuck is still active.
+        let t_cap = t0 + Duration::from_secs(5);
+        assert!(capture.observe(2, t_cap));
+        let t_out = t_cap + Duration::from_millis(520);
+        assert!(output.observe(3, t_out));
+        capture.defer(t_out);
+
+        // Output settles after RECONFIG_DEBOUNCE; capture stays deferred past
+        // its original deadline until CAPTURE_RECONFIG_DEBOUNCE after t_out.
+        assert!(output.is_ready(t_out + RECONFIG_DEBOUNCE));
+        assert!(!capture.is_ready(t_cap + CAPTURE_RECONFIG_DEBOUNCE));
+        assert!(!capture.is_ready(t_out + CAPTURE_RECONFIG_DEBOUNCE - Duration::from_millis(1)));
+        assert!(capture.is_ready(t_out + CAPTURE_RECONFIG_DEBOUNCE));
+
+        // Deferring on the exact expiry tick still extends the window.
+        let t_edge = t_out + Duration::from_secs(5);
+        assert!(capture.observe(3, t_edge));
+        let expiry = t_edge + CAPTURE_RECONFIG_DEBOUNCE;
+        capture.defer(expiry);
+        assert!(!capture.is_ready(expiry));
+        assert!(capture.is_ready(expiry + CAPTURE_RECONFIG_DEBOUNCE));
     }
 
     #[test]
