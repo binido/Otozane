@@ -40,7 +40,8 @@ const BUF_MAX_BLOCK_URI: &str = "http://lv2plug.in/ns/ext/buf-size#maxBlockLengt
 const BUF_NOMINAL_BLOCK_URI: &str = "http://lv2plug.in/ns/ext/buf-size#nominalBlockLength";
 const PARAM_SAMPLE_RATE_URI: &str = "http://lv2plug.in/ns/ext/parameters#sampleRate";
 
-/// Returns standard LV2 search directories, or `LV2_PATH` when set and non-empty.
+/// Returns active LV2 search directories: absolute entries from `LV2_PATH` when
+/// at least one is present, otherwise the platform's standard LV2 roots.
 pub fn default_dirs() -> Vec<PathBuf> {
     if let Some(paths) = std::env::var_os("LV2_PATH") {
         let custom: Vec<PathBuf> = std::env::split_paths(&paths)
