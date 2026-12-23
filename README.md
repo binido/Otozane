@@ -67,19 +67,22 @@ Scope:
 | Profiles | Create, rename, delete, switch, export to and import from `.toml`. The active profile is saved automatically. |
 | VST3 plugins | Native Linux and macOS (Apple Silicon) `.vst3` bundles (for example `lsp-plugins-vst3` on Linux, or arm64/universal bundles in `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3` on macOS). Plugin browser with search, parameters, state stored in profiles. |
 | CLAP plugins | Native Linux and Apple Silicon macOS audio effects with a single mono or stereo input and output. Search `~/.clap` and `/usr/lib/clap` on Linux, `~/Library/Audio/Plug-Ins/CLAP` and `/Library/Audio/Plug-Ins/CLAP` on macOS, and extra roots from `CLAP_PATH`. Profiles retain parameters and supported plugin state. |
+| Audio Unit plugins | Native Apple Silicon macOS Audio Unit audio effects discovered via the system Audio Component registry. Parameters and supported plugin state are stored in profiles. |
+| LV2 plugins | Native Linux and Apple Silicon macOS `.lv2` bundles. Search `~/.lv2`, `/usr/local/lib/lv2`, and `/usr/lib/lv2` (plus `~/Library/Audio/Plug-Ins/LV2` and `/Library/Audio/Plug-Ins/LV2` on macOS), or `LV2_PATH` when set. Profiles retain parameters and supported plugin state. |
+| LADSPA plugins | Native Linux and Apple Silicon macOS LADSPA 1.1 audio effects. Search `~/.ladspa`, `/usr/local/lib/ladspa`, and `/usr/lib/ladspa` (or `LADSPA_PATH` when set) plus configured `plugin_dirs`. Parameters are stored in profiles. |
 | JSFX plugins | Scripts from `~/.config/REAPER/Effects` (macOS: `~/Library/Application Support/REAPER/Effects`) and the plugin directories, run through ysfx. Sliders as parameters, state stored in profiles. No graphics (`@gfx`) or MIDI. |
 | Desktop app | egui. Light, dark and system themes, level meters, diagnostics. |
 | Tray | StatusNotifierItem. Shows the service state, switches the mode, shows or hides the window, quits the app. Requires a tray host such as Waybar, KDE or Noctalia. |
 
 Limitations:
 
-- VST3 and CLAP plugins are scanned in separate processes but run inside the service.
-  A plugin that crashes during processing stops the service.
+- Native plugins (VST3, CLAP, Audio Unit, LV2, and LADSPA) are scanned in
+  separate processes but run inside the service. A plugin that crashes during
+  processing stops the service.
 - VST2 plugins are not supported. Steinberg discontinued the VST2 SDK and
   stopped issuing new VST2 host licenses in October 2018, and native Apple
-  Silicon VST2 support was never standardized. Use VST3 or JSFX instead (with
-  Audio Units, LV2, and LADSPA planned for 1.0). See
-  [docs/vst2-decision.md](docs/vst2-decision.md).
+  Silicon VST2 support was never standardized. Use VST3, CLAP, Audio Unit, LV2,
+  LADSPA, or JSFX instead. See [docs/vst2-decision.md](docs/vst2-decision.md).
 - Use Otozane's effect cards to edit plugins. Plugin editor windows are deferred. See [PLAN.md](PLAN.md).
 
 ## Interface
