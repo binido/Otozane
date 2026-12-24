@@ -1,7 +1,7 @@
 # Otozane big picture
 
 <!-- open-steps:begin -->
-_Git activity measured 2026-12-04. Stage dates show when the product status was verified._
+_Git activity measured 2026-12-24. Stage dates show when the product status was verified._
 
 ## What this is
 
@@ -19,11 +19,11 @@ macOS LV2 effects, and the macOS 44.1 kHz input converter fix, following `v0.7.0
 on 2026-12-12 (macOS VST3 and cross-platform CLAP plugins). [CHANGELOG.md](CHANGELOG.md)
 Rows group files that serve the same purpose and have the same Git measurements.
 
-The project is 22 days old. The first parts can reach six months of inactivity on 2027-05-10.
+The project is 42 days old. The first parts can reach six months of inactivity on 2027-05-10.
 
 | Project area | What it does | Stage | Last worked on | Signal |
 | --- | --- | --- | --- | --- |
-| Audio processing and controls | Microphone capture, effects, profiles, plugins (VST3, CLAP, LV2, JSFX, and macOS AU; macOS VST3 and CLAP shipped in `v0.7.0`, AU and LV2 in `v0.8.0`), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | live (17 Dec) | 2026-12-17 | `active` |
+| Audio processing and controls | Microphone capture, effects, profiles, plugins (VST3, CLAP, LV2, LADSPA, JSFX, and macOS AU; macOS VST3 and CLAP shipped in `v0.7.0`, AU and LV2 in `v0.8.0`), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | Linux plugin checks (24 Dec) | 2026-12-24 | `active` |
 | Research and contracts | Hush measurements, the 1.0 plugin host contract, and screenshots of the interface. [docs/](docs/) | live (4 Dec) | 2026-12-04 | `active` |
 | Installation | Files for Linux packages, the macOS app, and the macOS virtual microphone driver. [packaging/](packaging/) | live (25 Nov) | 2026-11-25 | `active` |
 | Build and checks | Scripts to build packages, fixture bundles, and audio/profile checks on Linux and macOS, plus cross-platform PR CI. [scripts/](scripts/) | live (4 Dec) | 2026-12-04 | `active` |
@@ -55,14 +55,25 @@ links the implementation and verification issues in milestone order. The
 [#35](https://github.com/binido/Otozane/issues/35) and gives the macOS VST3
 implementation in [#36](https://github.com/binido/Otozane/issues/36) its test matrix.
 
-On 2026-12-11, [JSFX verification on Apple Silicon](https://github.com/binido/Otozane/issues/48#macos-arm64-jsfx-results)
-passed for the development build. Linux x86_64 JSFX and the format review
-remain open. [VST3 development-build verification](https://github.com/binido/Otozane/issues/37)
-passed on Apple Silicon and native Linux x86_64 by 2026-12-11.
-[CLAP hosting](https://github.com/binido/Otozane/pull/81) merged into main on
-2026-12-12. The interactive Linux UI check remains in
-[#38](https://github.com/binido/Otozane/issues/38). The full cross-platform
-CLAP matrix is tracked in [#39](https://github.com/binido/Otozane/issues/39).
+On 2026-12-24, Otozane 0.9.0 at `a9489b6` passed controlled Linux x86_64
+checks for [CLAP](https://github.com/binido/Otozane/issues/39#issuecomment-8038245753),
+[LV2](https://github.com/binido/Otozane/issues/43#issuecomment-8038258826),
+[LADSPA](https://github.com/binido/Otozane/issues/45#issuecomment-8038259176) and
+[JSFX](https://github.com/binido/Otozane/issues/48#issuecomment-8038271266). Desktop edits, bypass,
+PipeWire recording with synthetic input, failed loads and profile restoration
+passed. [PR #97](https://github.com/binido/Otozane/pull/97) addresses Linux LV2
+discovery and scanner shutdown. The optimized scanner found 131 LSP effects in 0.502 s and
+40 Calf effects in 0.077 s. Both effects tested through PipeWire kept processing
+during a rescan. The scanner exited with the service on SIGTERM, SIGKILL and
+IPC shutdown. Debug and release each passed 210 tests with one ignored benchmark.
+
+[Phase 1](https://github.com/binido/Otozane/issues/48) remains open. The
+Apple Silicon CLAP, LV2 and LADSPA reports omit desktop interaction and
+live Core Audio recording. [VST3](https://github.com/binido/Otozane/issues/37)
+passed on both targets and [AUv2](https://github.com/binido/Otozane/issues/41)
+passed on Apple Silicon. [Original 0.6.1 profiles](https://github.com/binido/Otozane/issues/49)
+are separate from the 0.9.0 test profiles.
+
 The release candidate tasks
 [#58](https://github.com/binido/Otozane/issues/58),
 [#59](https://github.com/binido/Otozane/issues/59), and

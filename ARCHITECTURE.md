@@ -319,7 +319,17 @@ teardown).
   that fail creation or initialization stay listed so selecting them can
   show the load error.
   Results are stored in a versioned cache in the config directory. The
-  service scans when that cache is absent and on request.
+  service scans when that cache is absent and on request. On Linux, each
+  native scanner requests SIGKILL if the spawning thread exits, including
+  abrupt service termination. Normal cancellation still kills and reaps it.
+
+- **LV2 metadata** is indexed by RDF subject in document order during discovery
+  and instance setup. Vocabulary bundles without plugins do not produce errors.
+  Binaries must resolve inside the bundle. Linux also accepts a direct root-owned
+  symlink in a system bundle under `/usr/lib/lv2` to a regular file under
+  `/usr/lib`. The bundle, resolved file and their ancestors must be root-owned
+  and deny group and other writes. This supports shared libraries packaged
+  separately from LV2 metadata, including Calf.
 - **Instances run inside `otozaned`.** There is no crash isolation: a plugin
   that crashes during processing stops the service (PipeWire then removes the
   virtual microphone on Linux; on macOS the HAL driver outputs silence).
