@@ -258,6 +258,34 @@ pub fn scan_dirs(
     (!cancelled()).then_some(list)
 }
 
+#[cfg(target_os = "linux")]
+fn bind_scanner_to_parent(command: &mut std::process::Command) {
+    use std::os::unix::process::CommandExt;
+
+    let parent = std::process::id();
+    // SAFETY: the post-fork child only issues Linux syscalls and constructs
+    // raw OS errors. No allocation, locks or inherited application state.
+    unsafe {
+        command.pre_exec(move || {
+            if libc::prctl(
+                libc::PR_SET_PDEATHSIG,
+                libc::SIGKILL as libc::c_ulong,
+                0usize,
+                0usize,
+                0usize,
+            ) != 0
+            {
+                return Err(std::io::Error::last_os_error());
+            }
+            // The parent could have exited between fork and prctl.
+            if libc::getppid() as u32 != parent {
+                return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+            }
+            Ok(())
+        });
+    }
+}
+
 fn run_scanner(
     mut command: std::process::Command,
     name: String,
@@ -265,6 +293,8 @@ fn run_scanner(
     cancelled: &impl Fn() -> bool,
 ) -> bool {
     use std::process::Stdio;
+    #[cfg(target_os = "linux")]
+    bind_scanner_to_parent(&mut command);
     let child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -422,6 +452,23 @@ printf '[{"plugin":{"format":"%s","path":"alias-test","name":"Alias test","uid":
             .map(|entry| entry.plugin.format)
             .collect();
         assert_eq!(formats, [PluginFormat::Vst3, PluginFormat::Clap]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn scanner_dies_when_its_spawning_thread_exits() {
+        use std::os::unix::process::ExitStatusExt;
+
+        // Linux tracks the thread that called fork. Keep the process alive
+        // so the test can reap the helper and verify its exit signal.
+        let mut child = std::thread::spawn(|| {
+            let mut command = Command::new("sleep");
+            super::bind_scanner_to_parent(&mut command);
+            command.arg("5").spawn().unwrap()
+        })
+        .join()
+        .unwrap();
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
     }
 
     #[test]
