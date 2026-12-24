@@ -23,7 +23,7 @@ The project is 42 days old. The first parts can reach six months of inactivity o
 
 | Project area | What it does | Stage | Last worked on | Signal |
 | --- | --- | --- | --- | --- |
-| Audio processing and controls | Microphone capture, effects, profiles, plugins (VST3, CLAP, LV2, LADSPA, JSFX, and macOS AU; macOS VST3 and CLAP shipped in `v0.7.0`, AU and LV2 in `v0.8.0`), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | Linux plugin checks (24 Dec) | 2026-12-23 | `active` |
+| Audio processing and controls | Microphone capture, effects, profiles, plugins (VST3, CLAP, LV2, LADSPA, JSFX, and macOS AU; macOS VST3 and CLAP shipped in `v0.7.0`, AU and LV2 in `v0.8.0`), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | Linux plugin checks (24 Dec) | 2026-12-24 | `active` |
 | Research and contracts | Hush measurements, the 1.0 plugin host contract, and screenshots of the interface. [docs/](docs/) | live (4 Dec) | 2026-12-04 | `active` |
 | Installation | Files for Linux packages, the macOS app, and the macOS virtual microphone driver. [packaging/](packaging/) | live (25 Nov) | 2026-11-25 | `active` |
 | Build and checks | Scripts to build packages, fixture bundles, and audio/profile checks on Linux and macOS, plus cross-platform PR CI. [scripts/](scripts/) | live (4 Dec) | 2026-12-04 | `active` |
@@ -56,13 +56,13 @@ links the implementation and verification issues in milestone order. The
 implementation in [#36](https://github.com/binido/Otozane/issues/36) its test matrix.
 
 On 2026-12-24, Otozane 0.9.0 at `a9489b6` passed controlled Linux x86_64
-checks for [CLAP](https://github.com/binido/Otozane/issues/39),
-[LV2](https://github.com/binido/Otozane/issues/43),
-[LADSPA](https://github.com/binido/Otozane/issues/45) and
-[JSFX](https://github.com/binido/Otozane/issues/48). Desktop edits, bypass,
+checks for [CLAP](https://github.com/binido/Otozane/issues/39#issuecomment-8038245753),
+[LV2](https://github.com/binido/Otozane/issues/43#issuecomment-8038258826),
+[LADSPA](https://github.com/binido/Otozane/issues/45#issuecomment-8038259176) and
+[JSFX](https://github.com/binido/Otozane/issues/48#issuecomment-8038271266). Desktop edits, bypass,
 PipeWire recording with synthetic input, failed loads and profile restoration
-passed. A local follow-up on the same day fixed Linux LV2 discovery and
-scanner shutdown. The optimized scanner found 131 LSP effects in 0.502 s and
+passed. [PR #97](https://github.com/binido/Otozane/pull/97) addresses Linux LV2
+discovery and scanner shutdown. The optimized scanner found 131 LSP effects in 0.502 s and
 40 Calf effects in 0.077 s. Both effects tested through PipeWire kept processing
 during a rescan. The scanner exited with the service on SIGTERM, SIGKILL and
 IPC shutdown. Debug and release each passed 210 tests with one ignored benchmark.
