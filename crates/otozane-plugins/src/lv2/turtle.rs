@@ -67,7 +67,8 @@ pub struct Triple {
 
 #[derive(Debug, Default)]
 pub struct Graph {
-    pub triples: Vec<Triple>,
+    triples: Vec<Triple>,
+    by_subject: HashMap<Term, Vec<usize>>,
     blank_counter: usize,
 }
 
@@ -101,25 +102,43 @@ impl Graph {
         parser.parse_document()
     }
 
+    pub fn triples(&self) -> &[Triple] {
+        &self.triples
+    }
+
+    fn insert(&mut self, triple: Triple) {
+        // Preserve document order across the manifest and all referenced files.
+        self.by_subject
+            .entry(triple.subject.clone())
+            .or_default()
+            .push(self.triples.len());
+        self.triples.push(triple);
+    }
+
+    fn properties(&self, subject: &Term) -> impl Iterator<Item = &Triple> {
+        self.by_subject
+            .get(subject)
+            .into_iter()
+            .flatten()
+            .map(|&i| &self.triples[i])
+    }
+
     pub fn objects(&self, subject: &Term, predicate: &str) -> Vec<&Term> {
-        self.triples
-            .iter()
-            .filter(|t| &t.subject == subject && t.predicate == predicate)
+        self.properties(subject)
+            .filter(|t| t.predicate == predicate)
             .map(|t| &t.object)
             .collect()
     }
 
     pub fn object(&self, subject: &Term, predicate: &str) -> Option<&Term> {
-        self.triples
-            .iter()
-            .find(|t| &t.subject == subject && t.predicate == predicate)
+        self.properties(subject)
+            .find(|t| t.predicate == predicate)
             .map(|t| &t.object)
     }
 
     pub fn has_triple(&self, subject: &Term, predicate: &str, object: &Term) -> bool {
-        self.triples
-            .iter()
-            .any(|t| &t.subject == subject && t.predicate == predicate && &t.object == object)
+        self.properties(subject)
+            .any(|t| t.predicate == predicate && &t.object == object)
     }
 
     /// Expands an RDF collection `(a b c)` or returns `[term]` if not a list.
@@ -423,7 +442,7 @@ impl<'a> Parser<'a> {
             let predicate = self.parse_predicate()?;
             loop {
                 let object = self.parse_object()?;
-                self.graph.triples.push(Triple {
+                self.graph.insert(Triple {
                     subject: subject.clone(),
                     predicate: predicate.clone(),
                     object,
@@ -552,7 +571,7 @@ impl<'a> Parser<'a> {
             let mut cur = head.clone();
             let len = items.len();
             for (idx, item) in items.into_iter().enumerate() {
-                self.graph.triples.push(Triple {
+                self.graph.insert(Triple {
                     subject: cur.clone(),
                     predicate: RDF_FIRST.into(),
                     object: item,
@@ -562,7 +581,7 @@ impl<'a> Parser<'a> {
                 } else {
                     self.graph.fresh_blank()
                 };
-                self.graph.triples.push(Triple {
+                self.graph.insert(Triple {
                     subject: cur,
                     predicate: RDF_REST.into(),
                     object: next.clone(),
@@ -859,6 +878,33 @@ impl<'a> Parser<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn indexed_properties_preserve_order_across_documents() {
+        let mut graph = Graph::default();
+        for value in ["first", "second"] {
+            graph
+                .parse_str(
+                    &format!(
+                        r#"<urn:fx> <urn:key> "{value}" .
+                <urn:other> <urn:key> "unrelated" ."#
+                    ),
+                    "file:///test.ttl",
+                )
+                .unwrap();
+        }
+        let subject = Term::Iri("urn:fx".into());
+        let values = graph.objects(&subject, "urn:key");
+        assert_eq!(
+            values
+                .iter()
+                .map(|t| t.as_str().unwrap())
+                .collect::<Vec<_>>(),
+            ["first", "second"]
+        );
+        assert_eq!(graph.object(&subject, "urn:key"), Some(values[0]));
+        assert!(graph.has_triple(&subject, "urn:key", values[1]));
+    }
 
     #[test]
     fn parses_lv2_manifest_and_ports_with_collections_and_blank_nodes() {

@@ -10,7 +10,8 @@ if [[ "${1:-}" == --headless ]]; then
   runtime=$(mktemp -d)
   trap 'rm -rf "$runtime"' EXIT
   export XDG_RUNTIME_DIR="$runtime" PIPEWIRE_RUNTIME_DIR="$runtime" PIPEWIRE_REMOTE=pipewire-0
-  dbus-run-session -- bash -euc '
+  # Keep GVFS from mounting inside the disposable runtime directory.
+  GIO_USE_VFS=local dbus-run-session -- bash -euc '
     pipewire >"$OUT/pipewire.log" 2>&1 &
     pipewire_pid=$!
     cleanup_session() {

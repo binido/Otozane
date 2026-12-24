@@ -153,7 +153,7 @@ pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
     }
     loop {
         let see_also: Vec<PathBuf> = graph
-            .triples
+            .triples()
             .iter()
             .filter(|t| t.predicate == RDFS_SEE_ALSO)
             .filter_map(|t| t.object.as_iri().and_then(file_uri_to_path))
@@ -182,7 +182,7 @@ pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
 
     let mut plugin_uris = Vec::new();
     let mut seen_uris = HashSet::new();
-    for triple in &graph.triples {
+    for triple in graph.triples() {
         let is_plugin = (triple.predicate == RDF_TYPE
             && triple
                 .object
@@ -198,6 +198,19 @@ pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
     }
 
     if plugin_uris.is_empty() {
+        // Linux LV2 search roots also contain the vocabulary bundles.
+        if graph.triples().iter().any(|t| {
+            t.predicate == RDF_TYPE
+                && matches!(
+                    t.object.as_iri(),
+                    Some(
+                        "http://lv2plug.in/ns/lv2core#Specification"
+                            | "http://www.w3.org/2002/07/owl#Ontology"
+                    )
+                )
+        }) {
+            return Ok(Vec::new());
+        }
         return Err(format!(
             "{}: no LV2 plugins declared in manifest",
             bundle_dir.display()
@@ -224,6 +237,39 @@ pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
     Ok(out)
 }
 
+fn binary_allowed(bundle: &Path, declared: &Path, resolved: &Path) -> bool {
+    if resolved.starts_with(bundle) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        // Some distributions share a library between plugin formats via a
+        // direct symlink in a system LV2 bundle. Never extend this to user roots.
+        let protected = |path: &Path| {
+            path.ancestors().all(|p| {
+                p.metadata()
+                    .is_ok_and(|m| m.uid() == 0 && m.mode() & 0o022 == 0)
+            })
+        };
+        bundle.parent() == Some(Path::new("/usr/lib/lv2"))
+            && declared.parent() == Some(bundle)
+            && declared
+                .symlink_metadata()
+                .is_ok_and(|m| m.is_symlink() && m.uid() == 0)
+            && resolved.starts_with("/usr/lib")
+            && resolved.is_file()
+            && protected(bundle)
+            && protected(resolved)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = declared;
+        false
+    }
+}
+
 fn parse_plugin(
     graph: &Graph,
     uri: &str,
@@ -244,7 +290,7 @@ fn parse_plugin(
     let binary_canon = binary
         .canonicalize()
         .map_err(|e| format!("cannot locate binary {}: {e}", binary.display()))?;
-    if !binary_canon.starts_with(bundle_canon) {
+    if !binary_allowed(bundle_canon, &binary, &binary_canon) {
         return Err("lv2:binary escapes the bundle directory".into());
     }
 
@@ -559,6 +605,45 @@ mod tests {
             std::fs::write(bundle.join(name), contents).unwrap();
         }
         dir
+    }
+
+    #[test]
+    fn ignores_vocabulary_bundles_but_reports_empty_manifests() {
+        for kind in [
+            "http://lv2plug.in/ns/lv2core#Specification",
+            "http://www.w3.org/2002/07/owl#Ontology",
+        ] {
+            let dir = write_bundle(&format!("<urn:terms> a <{kind}> ."), None);
+            assert!(
+                load_bundle(&dir.path().join("test.lv2"))
+                    .unwrap()
+                    .is_empty()
+            );
+        }
+        let dir = write_bundle("", None);
+        assert!(
+            load_bundle(&dir.path().join("test.lv2"))
+                .unwrap_err()
+                .contains("no LV2 plugins")
+        );
+    }
+
+    #[test]
+    fn custom_bundle_cannot_redirect_its_binary_outside() {
+        let dir = write_bundle(
+            r#"@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+            <urn:fx> a lv2:Plugin ; lv2:binary <link.so> ."#,
+            None,
+        );
+        let bundle = dir.path().join("test.lv2");
+        let external = dir.path().join("external.so");
+        std::fs::write(&external, []).unwrap();
+        std::os::unix::fs::symlink(external, bundle.join("link.so")).unwrap();
+        assert!(
+            load_bundle(&bundle)
+                .unwrap_err()
+                .contains("lv2:binary escapes")
+        );
     }
 
     #[test]
