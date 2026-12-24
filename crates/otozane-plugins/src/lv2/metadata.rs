@@ -135,13 +135,16 @@ pub fn load_bundle(bundle_dir: &Path) -> Result<Vec<PluginMetadata>, String> {
     if !bundle_dir.exists() {
         return Err(format!("{} does not exist", bundle_dir.display()));
     }
-    let manifest = bundle_dir.join("manifest.ttl");
-    if !manifest.is_file() {
-        return Err(format!("{}: missing manifest.ttl", bundle_dir.display()));
-    }
     let bundle_canon = bundle_dir
         .canonicalize()
         .map_err(|e| format!("{}: {e}", bundle_dir.display()))?;
+
+    // Discovery deduplicates bundle aliases. Resolve relative declarations
+    // against the same directory used to validate the binary link.
+    let manifest = bundle_canon.join("manifest.ttl");
+    if !manifest.is_file() {
+        return Err(format!("{}: missing manifest.ttl", bundle_dir.display()));
+    }
 
     let mut graph = Graph::default();
     graph.parse_file(&manifest)?;
@@ -626,6 +629,26 @@ mod tests {
                 .unwrap_err()
                 .contains("no LV2 plugins")
         );
+    }
+
+    #[test]
+    fn bundle_alias_uses_the_same_base_for_relative_manifest_iris() {
+        let dir = write_bundle(
+            r#"@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+            <#fx> a lv2:Plugin ;
+                lv2:binary <test.so> ;
+                lv2:port [ a lv2:AudioPort, lv2:InputPort ; lv2:index 0 ; lv2:symbol "in" ],
+                         [ a lv2:AudioPort, lv2:OutputPort ; lv2:index 1 ; lv2:symbol "out" ] ."#,
+            None,
+        );
+        let bundle = dir.path().join("test.lv2");
+        let alias = dir.path().join("a.lv2");
+        std::os::unix::fs::symlink(&bundle, &alias).unwrap();
+
+        let direct = load_bundle(&bundle).unwrap();
+        let via_alias = load_bundle(&alias).unwrap();
+        assert_eq!(via_alias[0].uri, direct[0].uri);
+        assert_eq!(via_alias[0].binary, direct[0].binary);
     }
 
     #[test]
