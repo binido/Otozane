@@ -17,7 +17,7 @@ use std::time::Duration;
 /// swapping the chain. A capture callback may carry a full 1024-frame block
 /// (21.3 ms at 48 kHz), so the previous 15 ms could swap before the fade ran.
 const FADE_OUT_WAIT: Duration = Duration::from_millis(25);
-pub(crate) const PLUGIN_CACHE_FILE: &str = "plugins-v4.json";
+pub(crate) const PLUGIN_CACHE_FILE: &str = "plugins-v5.json";
 
 enum ServiceBackend {
     Live(Backend),
