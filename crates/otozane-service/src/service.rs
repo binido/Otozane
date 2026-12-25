@@ -885,6 +885,49 @@ mod tests {
         }
     }
 
+    fn round_trip_profile(
+        dir: &Path,
+        channels: u32,
+        chain: &[EffectConfig],
+        expected: f32,
+    ) -> (Service, engine::Engine) {
+        let load = |svc: &mut Service, eng: &mut engine::Engine, name: &str| {
+            assert_ok(svc.handle(Request::LoadProfile { name: name.into() }));
+            assert_eq!(get_status(svc).chain, chain);
+            let sample = settle_interleaved(eng, channels as usize, 480, 0.1);
+            assert!(
+                (sample - expected).abs() < 1e-4,
+                "{name}: got {sample}, expected {expected}"
+            );
+        };
+
+        let (mut svc, mut eng) = headless_service(dir, channels);
+        assert_ok(svc.handle(Request::ImportProfile {
+            name: "Input".into(),
+            profile: Profile {
+                chain: chain.to_vec(),
+            },
+        }));
+        load(&mut svc, &mut eng, "Input");
+        assert_ok(svc.handle(Request::SaveProfileAs {
+            name: "Saved".into(),
+        }));
+        drop((svc, eng));
+
+        let (mut svc, mut eng) = headless_service(dir, channels);
+        assert_eq!(svc.settings.active_profile, "Saved");
+        load(&mut svc, &mut eng, "Saved");
+        let exported = get_profile(&mut svc, "Saved");
+        assert_eq!(exported.chain, chain);
+        let text = toml::to_string_pretty(&exported).unwrap();
+        assert_ok(svc.handle(Request::ImportProfile {
+            name: "Reimported".into(),
+            profile: toml::from_str(&text).unwrap(),
+        }));
+        load(&mut svc, &mut eng, "Reimported");
+        (svc, eng)
+    }
+
     #[test]
     fn unavailable_slots_pass_audio_through_and_report_actionable_errors_across_all_formats() {
         let dir = TempDir::new("all-formats-unavailable");
@@ -980,8 +1023,9 @@ mod tests {
         ];
 
         for channels in [1u32, 2u32] {
-            let (mut svc, mut eng) = headless_service(dir.path(), channels);
-            svc.apply_chain(chain.clone()).unwrap();
+            let case = dir.path().join(channels.to_string());
+            let expected = 0.1 * 10f32.powf(12.0 / 20.0);
+            let (mut svc, mut eng) = round_trip_profile(&case, channels, &chain, expected);
             let status = get_status(&mut svc);
             assert_eq!(status.chain, chain);
             assert_eq!(status.effects.len(), chain.len());
@@ -1023,7 +1067,6 @@ mod tests {
 
             // Upstream (+6 dB) and downstream (+6 dB) Gains still process audio (+12 dB = ~3.981x)
             // while all seven unavailable slots act as transparent pass-throughs.
-            let expected = 0.1 * 10f32.powf(12.0 / 20.0);
             for block in [1usize, 64, 480, 1024] {
                 let sample = settle_interleaved(&mut eng, channels as usize, block, 0.1);
                 assert!(
@@ -1296,31 +1339,32 @@ mod tests {
     fn packaged_061_profiles_preserve_order_bypass_and_state() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let fixtures = root.join("tests/fixtures/profiles-v0.6.1");
-        for (name, first_id, keys, values) in [
-            ("linux-jsfx", 41, ["slider1"; 2], [0.5, 0.75]),
-            ("macos-jsfx", 51, ["slider1"; 2], [0.625, 0.25]),
-            ("linux-vst3", 71, ["1", "4"], [1.0, 1.0]),
+        let require_fixtures = std::env::var_os("OTOZANE_REQUIRE_TEST_FIXTURES").is_some();
+        for (name, first_id, keys, values, db) in [
+            ("linux-jsfx", 41, ["slider1"; 2], [0.5, 0.75], -24.0),
+            ("macos-jsfx", 51, ["slider1"; 2], [0.625, 0.25], -15.0),
+            ("linux-vst3", 71, ["1", "4"], [1.0, 1.0], 0.0),
         ] {
             let source = std::fs::read_to_string(fixtures.join(format!("{name}.toml"))).unwrap();
-            let profile: Profile = toml::from_str(&source).unwrap();
+            let mut profile: Profile = toml::from_str(&source).unwrap();
             assert_eq!(toml::to_string_pretty(&profile).unwrap(), source);
             assert_eq!(profile.chain.len(), 2);
-            for (i, slot) in profile.chain.iter().enumerate() {
+            for (i, slot) in profile.chain.iter_mut().enumerate() {
                 assert_eq!((slot.id, slot.enabled), (first_id + i as u64, i == 0));
                 assert_eq!(slot.params[keys[i]], values[i]);
                 let state = otozane_plugins::decode_state(slot.state.as_ref().unwrap()).unwrap();
-                let mut plugin = slot.plugin.clone().unwrap();
+                let plugin = slot.plugin.as_mut().unwrap();
                 let (path, size) = match plugin.format {
                     PluginFormat::Jsfx => ("../otozane-plugins/tests/gain.jsfx", 16),
                     PluginFormat::Vst3 => ("../../third_party/dpf-test/bin/d_parameters.vst3", 198),
                     _ => panic!("unexpected format in {name}"),
                 };
                 assert_eq!(state.len(), size);
-                if std::env::var_os("OTOZANE_REQUIRE_TEST_FIXTURES").is_some() {
+                if require_fixtures {
                     // Restore without parameter overrides so they cannot mask a stale blob.
                     plugin.path = root.join(path).to_string_lossy().into_owned();
                     let instance =
-                        otozane_plugins::instantiate(&plugin, Some(&state), 48000.0, 1, 1024)
+                        otozane_plugins::instantiate(plugin, Some(&state), 48000.0, 1, 1024)
                             .unwrap();
                     let index = instance
                         .params
@@ -1328,6 +1372,14 @@ mod tests {
                         .position(|p| p.key == keys[i])
                         .unwrap();
                     assert_eq!(instance.values[index], values[i]);
+                }
+            }
+            if require_fixtures {
+                let dir = TempDir::new(name);
+                let (mut svc, _eng) =
+                    round_trip_profile(dir.path(), 1, &profile.chain, 0.1 * 10f32.powf(db / 20.0));
+                for effect in get_status(&mut svc).effects {
+                    assert_eq!(effect.error, None, "{name}");
                 }
             }
         }
