@@ -784,11 +784,27 @@ mod tests {
 
     #[test]
     fn unavailable_plugin_card_renders_format_badge_error_and_preservation_notice() {
+        for format in [
+            PluginFormat::Vst3,
+            PluginFormat::Jsfx,
+            PluginFormat::Clap,
+            PluginFormat::Au,
+            PluginFormat::Lv2,
+            PluginFormat::Ladspa,
+        ] {
+            check_unavailable_card(format);
+        }
+    }
+
+    fn check_unavailable_card(format: PluginFormat) {
         let gain = EffectConfig::new(1, EffectKind::Gain);
-        let au = unavailable_au_slot(2);
-        let error_msg = "AUDelay (AU): Audio Unit plugins are only supported on macOS";
+        let mut slot = unavailable_au_slot(2);
+        let plugin = slot.plugin.as_mut().unwrap();
+        plugin.format = format;
+        plugin.name = "Missing effect".into();
+        let error_msg = "Plugin could not be loaded";
         let st = status_for(
-            vec![gain, au],
+            vec![gain, slot],
             vec![
                 EffectInfo::default(),
                 EffectInfo {
@@ -818,8 +834,8 @@ mod tests {
         let joined = rendered.join("\n");
         for expected in [
             "Gain",
-            "AUDelay",
-            "AU",
+            "Missing effect",
+            format.name(),
             "Unavailable",
             "Bypassed",
             error_msg,

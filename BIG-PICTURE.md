@@ -1,7 +1,7 @@
 # Otozane big picture
 
 <!-- open-steps:begin -->
-_Git activity measured 2026-12-24. Stage dates show when the product status was verified._
+_Git activity measured 2026-12-25. Stage dates show when the product status was verified._
 
 ## What this is
 
@@ -19,18 +19,18 @@ macOS LV2 effects, and the macOS 44.1 kHz input converter fix, following `v0.7.0
 on 2026-12-12 (macOS VST3 and cross-platform CLAP plugins). [CHANGELOG.md](CHANGELOG.md)
 Rows group files that serve the same purpose and have the same Git measurements.
 
-The project is 42 days old. The first parts can reach six months of inactivity on 2027-05-10.
+The project is 43 days old. The first parts can reach six months of inactivity on 2027-05-10.
 
 | Project area | What it does | Stage | Last worked on | Signal |
 | --- | --- | --- | --- | --- |
-| Audio processing and controls | Microphone capture, effects, profiles, plugins (VST3, CLAP, LV2, LADSPA, JSFX, and macOS AU; macOS VST3 and CLAP shipped in `v0.7.0`, AU and LV2 in `v0.8.0`), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | Linux plugin checks (24 Dec) | 2026-12-24 | `active` |
-| Research and contracts | Hush measurements, the 1.0 plugin host contract, and screenshots of the interface. [docs/](docs/) | live (4 Dec) | 2026-12-04 | `active` |
-| Installation | Files for Linux packages, the macOS app, and the macOS virtual microphone driver. [packaging/](packaging/) | live (25 Nov) | 2026-11-25 | `active` |
-| Build and checks | Scripts to build packages, fixture bundles, and audio/profile checks on Linux and macOS, plus cross-platform PR CI. [scripts/](scripts/) | live (4 Dec) | 2026-12-04 | `active` |
-| Build inputs | Workspace members, pinned Rust toolchain, and locked dependency versions. [Cargo.toml](Cargo.toml), [Cargo.lock](Cargo.lock), [rust-toolchain.toml](rust-toolchain.toml) | live (4 Dec) | 2026-12-04 | `active` |
-| Architecture, docs, and agent guides | Explains audio flow, build/test setup, and agent skills and rules. [ARCHITECTURE.md](ARCHITECTURE.md), [DEVELOPMENT.md](DEVELOPMENT.md), [AGENTS.md](AGENTS.md), [.agents/](.agents/), [CLAUDE.md](CLAUDE.md) | live (4 Dec) | 2026-12-04 | `active` |
-| Project plan | Tracks completed milestones and remaining work. [PLAN.md](PLAN.md) | not checked | 2026-11-25 | `active` |
-| Third-party components | Lists third-party components and their licenses. [THIRD_PARTY.md](THIRD_PARTY.md) | not checked | 2026-11-22 | `active` |
+| Audio processing and controls | Microphone capture, effects, profiles, plugins (VST3, CLAP, LV2, LADSPA, JSFX, and macOS AU; macOS VST3 and CLAP shipped in `v0.7.0`, AU and LV2 in `v0.8.0`), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | Profile compatibility checks (25 Dec) | 2026-12-25 | `active` |
+| Research and contracts | Hush measurements, the 1.0 plugin host contract, and screenshots of the interface. [docs/](docs/) | live (4 Dec) | 2026-12-19 | `active` |
+| Installation | Files for Linux packages, the macOS app, and the macOS virtual microphone driver. [packaging/](packaging/) | live (25 Nov) | 2026-12-19 | `active` |
+| Build and checks | Scripts to build packages, fixture bundles, and audio/profile checks on Linux and macOS, plus cross-platform PR CI. [scripts/](scripts/) | live (4 Dec) | 2026-12-25 | `active` |
+| Build inputs | Workspace members, pinned Rust toolchain, and locked dependency versions. [Cargo.toml](Cargo.toml), [Cargo.lock](Cargo.lock), [rust-toolchain.toml](rust-toolchain.toml) | live (4 Dec) | 2026-12-23 | `active` |
+| Architecture, docs, and agent guides | Explains audio flow, build/test setup, and agent skills and rules. [ARCHITECTURE.md](ARCHITECTURE.md), [DEVELOPMENT.md](DEVELOPMENT.md), [AGENTS.md](AGENTS.md), [.agents/](.agents/), [CLAUDE.md](CLAUDE.md) | live (4 Dec) | 2026-12-24 | `active` |
+| Project plan | Tracks completed milestones and remaining work. [PLAN.md](PLAN.md) | not checked | 2026-12-19 | `active` |
+| Third-party components | Lists third-party components and their licenses. [THIRD_PARTY.md](THIRD_PARTY.md) | not checked | 2026-12-11 | `active` |
 | Audit record | Validated findings, fixes, coverage, and validation results from the 2026-11-25 audit. [audit/](audit/) | built - not shipped (25 Nov) | 2026-11-25 | `active` |
 
 ## Worth retiring
@@ -72,7 +72,9 @@ Apple Silicon CLAP, LV2 and LADSPA reports omit desktop interaction and
 live Core Audio recording. [VST3](https://github.com/binido/Otozane/issues/37)
 passed on both targets and [AUv2](https://github.com/binido/Otozane/issues/41)
 passed on Apple Silicon. [Original 0.6.1 profiles](https://github.com/binido/Otozane/issues/49)
-are separate from the 0.9.0 test profiles.
+passed the [profile compatibility matrix](crates/otozane-service/tests/fixtures/profiles-v0.6.1/README.md#cross-platform-results)
+on 2026-12-25. [#51](https://github.com/binido/Otozane/issues/51) covers
+profile transfer separately from installer upgrades.
 
 The release candidate tasks
 [#58](https://github.com/binido/Otozane/issues/58),
