@@ -1293,6 +1293,47 @@ mod tests {
     }
 
     #[test]
+    fn packaged_061_profiles_preserve_order_bypass_and_state() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fixtures = root.join("tests/fixtures/profiles-v0.6.1");
+        for (name, first_id, keys, values) in [
+            ("linux-jsfx", 41, ["slider1"; 2], [0.5, 0.75]),
+            ("macos-jsfx", 51, ["slider1"; 2], [0.625, 0.25]),
+            ("linux-vst3", 71, ["1", "4"], [1.0, 1.0]),
+        ] {
+            let source = std::fs::read_to_string(fixtures.join(format!("{name}.toml"))).unwrap();
+            let profile: Profile = toml::from_str(&source).unwrap();
+            assert_eq!(toml::to_string_pretty(&profile).unwrap(), source);
+            assert_eq!(profile.chain.len(), 2);
+            for (i, slot) in profile.chain.iter().enumerate() {
+                assert_eq!((slot.id, slot.enabled), (first_id + i as u64, i == 0));
+                assert_eq!(slot.params[keys[i]], values[i]);
+                let state = otozane_plugins::decode_state(slot.state.as_ref().unwrap()).unwrap();
+                let mut plugin = slot.plugin.clone().unwrap();
+                let (path, size) = match plugin.format {
+                    PluginFormat::Jsfx => ("../otozane-plugins/tests/gain.jsfx", 16),
+                    PluginFormat::Vst3 => ("../../third_party/dpf-test/bin/d_parameters.vst3", 198),
+                    _ => panic!("unexpected format in {name}"),
+                };
+                assert_eq!(state.len(), size);
+                if std::env::var_os("OTOZANE_REQUIRE_TEST_FIXTURES").is_some() {
+                    // Restore without parameter overrides so they cannot mask a stale blob.
+                    plugin.path = root.join(path).to_string_lossy().into_owned();
+                    let instance =
+                        otozane_plugins::instantiate(&plugin, Some(&state), 48000.0, 1, 1024)
+                            .unwrap();
+                    let index = instance
+                        .params
+                        .iter()
+                        .position(|p| p.key == keys[i])
+                        .unwrap();
+                    assert_eq!(instance.values[index], values[i]);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn legacy_061_vst3_and_jsfx_profile_file_loads_saves_and_exports_losslessly() {
         let dir = TempDir::new("legacy-061");
         let jsfx_source =
