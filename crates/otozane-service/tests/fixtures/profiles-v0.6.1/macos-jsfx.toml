@@ -1,0 +1,31 @@
+[[chain]]
+id = 51
+kind = "plugin"
+enabled = true
+state = "01000000000000000000000000002ec0"
+
+[chain.params]
+slider1 = 0.625
+
+[chain.plugin]
+format = "jsfx"
+path = "/opt/otozane-fixtures/gain.jsfx"
+uid = ""
+name = "Test Gain"
+vendor = "Otozane"
+
+[[chain]]
+id = 52
+kind = "plugin"
+enabled = false
+state = "010000000000000000000000000045c0"
+
+[chain.params]
+slider1 = 0.25
+
+[chain.plugin]
+format = "jsfx"
+path = "/opt/otozane-fixtures/gain.jsfx"
+uid = ""
+name = "Test Gain"
+vendor = "Otozane"

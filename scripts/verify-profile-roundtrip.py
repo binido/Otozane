@@ -26,20 +26,30 @@ def request(command, expected="ok", **args):
 
 
 with tempfile.TemporaryDirectory() as missing:
-    for file in ("legacy-jsfx.toml", "legacy-vst3.toml"):
+    for file in (
+        "legacy-jsfx.toml",
+        "legacy-vst3.toml",
+        "linux-jsfx.toml",
+        "linux-vst3.toml",
+        "macos-jsfx.toml",
+    ):
         fixture = FIXTURES / file
         with fixture.open("rb") as source:
             profile = tomllib.load(source)
-        effect = profile["chain"][0]
-        effect["plugin"]["path"] = str(Path(missing) / Path(effect["plugin"]["path"]).name)
-        effect["params"]["unknown-param"] = 0.125
+        for effect in profile["chain"]:
+            effect["plugin"]["path"] = str(Path(missing) / Path(effect["plugin"]["path"]).name)
+            effect["params"]["unknown-param"] = 0.125
         incoming, saved, imported = [f"{fixture.stem}-{stage}" for stage in ("input", "saved", "export")]
 
         request("import_profile", name=incoming, profile=profile)
         request("load_profile", name=incoming)
         status = request("status", "status")
-        if not status["effects"][0].get("error"):
-            sys.exit(f"{fixture.name}: expected an unavailable plugin error")
+        if status["chain"] != profile["chain"]:
+            sys.exit(f"{fixture.name}: loaded chain changed")
+        if len(status["effects"]) != len(profile["chain"]) or not all(
+            e.get("error") for e in status["effects"]
+        ):
+            sys.exit(f"{fixture.name}: expected an unavailable plugin error for each slot")
 
         request("save_profile_as", name=saved)
         request("load_profile", name=incoming)
