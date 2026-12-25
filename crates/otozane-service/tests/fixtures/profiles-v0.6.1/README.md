@@ -19,7 +19,8 @@ OTOZANE_REQUIRE_TEST_FIXTURES=1 cargo test --locked -p otozane-service packaged_
 
 Expect one passing test. It substitutes local paths in memory and loads
 each blob into a fresh instance without parameter overrides, including the
-bypassed slots. No system plugin installation is needed. On Linux,
+bypassed slots. It then checks the signal and the full chain on initial load,
+after reopening the store and after a TOML export and reimport. No system plugin installation is needed. On Linux,
 `scripts/e2e.sh --headless` also runs `scripts/verify-profile-roundtrip.py`
 against an isolated service. It redirects every plugin to a missing path
 and verifies that import, load, save, export and reimport preserve all five
@@ -46,6 +47,62 @@ IDs are chain IDs. Values are normalized.
   `2046504473616C636D72506472747344`. Each 198-byte state contains a
   little-endian u32 length of 194, the component data and no controller tail.
   Current hosts can substitute a native bundle with the same UID.
+
+## Cross-platform results
+
+[Issue #51](https://github.com/binido/Otozane/issues/51), 2026-12-25.
+Otozane 0.9.0 debug builds from `b4443b0` with the profile and card tests
+in this change. The three captures above passed on macOS 27.2.1 arm64
+and Debian 12 arm64, including the expected signal at 48 kHz. Debian
+Trixie x86_64 under emulation also passed all 13 service unit tests.
+
+| Format | Installed fixture | Transfer with missing plugin | Card, audio and saved data |
+| --- | --- | --- | --- |
+| AU | Apple AUDelay | macOS → Linux → macOS | Pass |
+| VST3 | DPF Parameters, both 0.6.1 slots | Linux → macOS → Linux | Pass |
+| JSFX | Test Gain, both Linux 0.6.1 slots | Linux → macOS → Linux | Pass |
+| CLAP | DPF Parameters | Linux → macOS → Linux | Pass |
+| LADSPA | DPF Parameters, bypassed, no state blob | Linux → macOS → Linux | Pass |
+| LV2 | Otozane Test LV2 Gain | Linux → macOS → Linux | Pass |
+
+**Service transfer.** On each arm64 host, use a temporary config and socket
+and the [development setup](../../../../../DEVELOPMENT.md). Use a private
+PipeWire session on Linux. Save AUDelay on macOS and a seven-slot chain
+on Linux using the fixtures above, including the [LV2 test bundle](../../../../otozane-plugins/tests/lv2_fixture.rs).
+Transfer the saved TOML without rewriting paths. Import, load, save as a
+new profile, restart the service, export with `get_profile`, reimport and
+reload. Compare the chain at each step and return the file to its origin.
+
+Linux reported macOS-only AU support. macOS reported missing paths for
+all seven Linux slots. The 551-byte AU and 3,119-byte Linux files each
+matched their original bytes after both transfers. Every slot loaded
+without errors back on its original host.
+
+**Automated checks.** With the fixtures above, RNNoise and Hush available,
+run from the repository root:
+
+```sh
+export OTOZANE_REQUIRE_TEST_FIXTURES=1
+cargo test --locked -p otozane-service --bin otozaned
+cargo test --locked -p otozane-ui unavailable_plugin_card
+cargo test --locked --workspace
+```
+
+- The service compares order, IDs, plugin references, enabled flags,
+  parameters and opaque state. Two +6 dB gains around missing plugins
+  produced the expected +12 dB in mono and stereo at 1, 64, 480 and
+  1,024 frames. The missing cases include a foreign VST3 bundle.
+- The egui test renders each badge, error, bypass label and preservation
+  notice. The transfer used service IPC and TOML. Native file picker
+  interaction and physical microphone capture were outside these checks.
+- Workspace tests passed on macOS (265, Rust 1.99.1) and Debian arm64
+  (212, Rust 1.100.0, Hush from the verified 0.6.1 archive below).
+  Both excluded the ignored Hush benchmark. The x86_64 service run used
+  Rust 1.99.1.
+- On Debian arm64, `scripts/e2e.sh --headless` detected an extra transition
+  during concurrent builds. Two runs without competing builds passed
+  gain, mute, recovery and all five missing-profile checks. The cause
+  of the first transition was not isolated.
 
 ## Capture provenance
 
