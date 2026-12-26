@@ -40,11 +40,6 @@ pub(crate) fn heavy_tip() -> String {
     format!("Costs noticeably more CPU and adds about {ms:.0} ms of latency.")
 }
 
-/// Draws the AI and Heavy badges the effect kind has, with hover text.
-fn kind_badges(ui: &mut Ui, kind: EffectKind) {
-    badges(ui, kind.is_ai(), kind.is_heavy());
-}
-
 /// Draws the AI badge, and the Heavy one next to it, with hover text.
 pub(crate) fn badges(ui: &mut Ui, ai: bool, heavy: bool) {
     let p = theme::current(ui.ctx());
@@ -97,13 +92,7 @@ pub fn page(app: &mut App, ui: &mut Ui) {
     };
     let p = theme::current(ui.ctx());
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            widgets::heading(
-                ui,
-                "Effects",
-                Some("Sound passes through the chain from top to bottom."),
-            );
-        });
+        ui.heading("Effects");
         // Button labels follow the layout's cross alignment, so Min would pin them to the top.
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(2.0);
@@ -111,10 +100,9 @@ pub fn page(app: &mut App, ui: &mut Ui) {
             egui::containers::menu::MenuButton::from_button(add).ui(ui, |ui| {
                 ui.set_min_width(200.0);
                 for &kind in EffectKind::ALL {
-                    let mut button = egui::Button::new(icon_text(kind_icon(kind), kind.name()));
-                    if kind.is_ai() {
-                        let tag = if kind.is_heavy() { "AI · Heavy" } else { "AI" };
-                        button = button.right_text(RichText::new(tag).weak());
+                    let mut button = egui::Button::new(kind.name());
+                    if kind.is_heavy() {
+                        button = button.right_text(RichText::new("Heavy").weak());
                     }
                     let mut resp = ui.add(button);
                     if kind.is_ai() {
@@ -148,14 +136,9 @@ pub fn page(app: &mut App, ui: &mut Ui) {
         widgets::card(ui, |ui| {
             ui.vertical_centered(|ui| {
                 ui.add_space(14.0);
-                ui.label(icon(icons::AUDIO_WAVEFORM, 30.0).color(p.text_weak));
-                ui.label(widgets::medium("No effects yet"));
-                ui.label(
-                    RichText::new(
-                        "The microphone passes through unchanged. Add an effect to start.",
-                    )
-                    .weak(),
-                );
+                ui.label(widgets::medium(
+                    "Add effects to shape your microphone sound.",
+                ));
                 ui.add_space(14.0);
             });
         });
@@ -188,28 +171,8 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                     })
                     .response
                     .on_hover_cursor(egui::CursorIcon::Grab)
-                    .on_hover_text("Drag to reorder");
-                    // Kind tile, tinted while active or errored.
-                    let (rect, _) =
-                        ui.allocate_exact_size(egui::vec2(32.0, 32.0), egui::Sense::hover());
-                    let (tile, fg) = if info.error.is_some() {
-                        (p.raised, p.error)
-                    } else if on {
-                        (p.accent_soft, p.accent)
-                    } else {
-                        (p.raised, p.text_weak)
-                    };
-                    ui.painter().rect_filled(rect, 9.0, tile);
-                    ui.painter().text(
-                        rect.center(),
-                        egui::Align2::CENTER_CENTER,
-                        kind_icon(kind),
-                        egui::FontId::proportional(16.0),
-                        fg,
-                    );
-                    ui.add_space(4.0);
-                    // Buttons first, right to left, so the title and badge get only the
-                    // width left of them.
+                    .on_hover_text("Drag to reorder. Sound passes through the effects from top to bottom.");
+                    // Reserve the action controls before laying out the effect name.
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let mut enabled = on;
                         if widgets::switch(ui, &mut enabled)
@@ -240,7 +203,8 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                                 if !on {
                                     title = title.weak();
                                 }
-                                ui.add(egui::Label::new(title).truncate());
+                                ui.add(egui::Label::new(title).truncate())
+                                    .on_hover_text(app.chain[i].display_name());
                             } else {
                                 let chevron = if expanded {
                                     icons::CHEVRON_DOWN
@@ -261,6 +225,11 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                                             .truncate(),
                                     )
                                     .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .on_hover_text(if kind.is_ai() {
+                                        format!("{}\n{AI_TIP}", app.chain[i].display_name())
+                                    } else {
+                                        app.chain[i].display_name().to_string()
+                                    })
                                     .clicked()
                                 {
                                     if expanded {
@@ -270,13 +239,16 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                                     }
                                 }
                             }
-                            kind_badges(ui, kind);
+                            if kind.is_heavy() {
+                                widgets::badge(ui, "Heavy", p.text_weak, p.raised)
+                                    .on_hover_text(heavy_tip());
+                            }
                             if failed {
                                 if let Some(format_name) = plugin_format
                                     && ui.available_width()
                                         >= widgets::badge_size(ui, format_name).x
                                 {
-                                    widgets::badge(ui, format_name, p.text_weak, p.raised);
+                                    ui.label(RichText::new(format_name).small().weak());
                                 }
                                 if ui.available_width()
                                     >= widgets::badge_size(ui, "Unavailable").x
@@ -291,39 +263,29 @@ pub fn page(app: &mut App, ui: &mut Ui) {
                             } else {
                                 None
                             };
-                            // The badge only repeats what the switch or the parameters show,
-                            // so it is left out when it does not fit next to the title.
+                            // Keep live readings visible when there is room beside the title.
                             if let Some(text) = badge
                                 && ui.available_width() >= widgets::badge_size(ui, &text).x
                             {
-                                widgets::badge(ui, &text, p.text_weak, p.raised);
+                                ui.label(RichText::new(text).small().weak());
                             }
                         });
                     });
                 });
                 if let Some(e) = &info.error {
                     ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
+                    let warning = ui.horizontal_wrapped(|ui| {
                         ui.label(icon(icons::CIRCLE_ALERT, 15.0).color(p.error));
                         ui.add(egui::Label::new(RichText::new(e).color(p.error)).wrap());
                     });
                     if failed {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(
-                                    "Passes audio through unchanged. Saved settings are preserved on save and export.",
-                                )
-                                .small()
-                                .weak(),
-                            )
-                            .wrap(),
+                        warning.response.on_hover_text(
+                            "Passes audio through unchanged. Saved settings are preserved on save and export.",
                         );
                     }
                 }
                 // A plugin that failed to load has nothing under its error line.
                 if expanded && !failed {
-                    ui.add_space(6.0);
-                    widgets::divider(ui);
                     ui.add_space(6.0);
                     if !on {
                         ui.multiply_opacity(0.5);
@@ -348,7 +310,7 @@ pub fn page(app: &mut App, ui: &mut Ui) {
         if i + 1 < n {
             let (rect, _) = ui
                 .allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
-            let x = resp.rect.left() + 14.0 + 16.0 + 6.0 + 16.0;
+            let x = resp.rect.left() + 22.0;
             ui.painter()
                 .vline(x, rect.y_range().expand(4.0), Stroke::new(2.0, p.border));
         }
@@ -783,7 +745,7 @@ mod tests {
     }
 
     #[test]
-    fn unavailable_plugin_card_renders_format_badge_error_and_preservation_notice() {
+    fn unavailable_plugin_card_renders_format_error_and_bypass_state() {
         for format in [
             PluginFormat::Vst3,
             PluginFormat::Jsfx,
@@ -839,7 +801,6 @@ mod tests {
             "Unavailable",
             "Bypassed",
             error_msg,
-            "Passes audio through unchanged. Saved settings are preserved on save and export.",
         ] {
             assert!(
                 joined.contains(expected),
