@@ -1,7 +1,7 @@
 //! Background connection to `otozaned`. The UI thread never blocks on IPC:
 //! it queues requests and reads the latest published state.
 
-use otozane_core::config::{Profile, Settings, config_dir};
+use otozane_core::config::{EffectConfig, Profile, Settings, config_dir};
 use otozane_core::protocol::{Client, PluginList, Request, Response, Status};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -83,6 +83,10 @@ pub struct ServiceClient {
 
 enum Command {
     Request(Request),
+    CreateProfileFromPreset {
+        name: String,
+        chain: Vec<EffectConfig>,
+    },
     SetStopOnClose(bool),
     Close,
 }
@@ -155,6 +159,12 @@ impl ServiceClient {
 
     pub fn send(&self, req: Request) {
         let _ = self.tx.send(Command::Request(req));
+    }
+
+    pub fn create_profile_from_preset(&self, name: String, chain: Vec<EffectConfig>) {
+        let _ = self
+            .tx
+            .send(Command::CreateProfileFromPreset { name, chain });
     }
 
     pub fn set_stop_on_close(&self, enabled: bool) {
@@ -271,7 +281,7 @@ fn run(rx: Receiver<Command>, state: Arc<Mutex<State>>, ctx: egui::Context, star
                     apply_stop_on_close(&state, enabled);
                     break;
                 }
-                Ok(Command::Request(_)) => {}
+                Ok(Command::Request(_) | Command::CreateProfileFromPreset { .. }) => {}
                 Err(RecvTimeoutError::Timeout) => break,
                 Err(RecvTimeoutError::Disconnected) => return,
             }
@@ -286,8 +296,7 @@ fn session(
     ctx: &egui::Context,
 ) -> std::io::Result<()> {
     let mut last_profiles = Instant::now() - Duration::from_secs(10);
-    let handle = |client: &mut Client, req: &Request| -> std::io::Result<()> {
-        let resp = client.request(req)?;
+    let handle = |resp: Response| -> std::io::Result<()> {
         let mut s = state.lock().unwrap();
         match resp {
             Response::Status(st) => {
@@ -321,7 +330,19 @@ fn session(
                             | Request::RenameProfile { .. }
                             | Request::ImportProfile { .. }
                     );
-                    handle(&mut client, &req)?;
+                    handle(client.request(&req)?)?;
+                }
+                Ok(Command::CreateProfileFromPreset { name, chain }) => {
+                    profiles_changed = true;
+                    match client.request(&Request::SaveProfileAs { name })? {
+                        Response::Ok => handle(client.request(&Request::SetChain { chain })?)?,
+                        response @ (Response::Error { .. } | Response::Stopped) => {
+                            handle(response)?
+                        }
+                        _ => handle(Response::Error {
+                            message: "Unexpected response while saving the new profile".into(),
+                        })?,
+                    }
                 }
                 Ok(Command::SetStopOnClose(enabled)) => apply_stop_on_close(state, enabled),
                 Ok(Command::Close) => {
@@ -336,11 +357,11 @@ fn session(
         }
         if profiles_changed || last_profiles.elapsed() > Duration::from_secs(2) {
             for req in [Request::ListProfiles, Request::ListPlugins] {
-                handle(&mut client, &req)?;
+                handle(client.request(&req)?)?;
             }
             last_profiles = Instant::now();
         }
-        handle(&mut client, &Request::Status)?;
+        handle(client.request(&Request::Status)?)?;
         ctx.request_repaint();
     }
 }
@@ -897,6 +918,150 @@ pub use crate::launchd::{autostart_enabled, set_autostart, start_service};
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    fn run_preset_session(save_response: Option<Response>) -> (Vec<Request>, Vec<(String, bool)>) {
+        use std::io::{BufRead, BufReader, Write};
+        use std::os::unix::net::UnixListener;
+
+        let dir = tempfile::tempdir().unwrap();
+        let socket = dir.path().join("preset.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let client = Client::connect_to(&socket).unwrap();
+        let (mut stream, _) = listener.accept().unwrap();
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let service = ServiceClient {
+            tx,
+            ..ServiceClient::disconnected()
+        };
+        let state = service.state.clone();
+        service.create_profile_from_preset("Voice 2".into(), Profile::voice().chain);
+        let disconnect = save_response.is_none();
+        let server = std::thread::spawn(move || {
+            let mut service = Some(service);
+            let reader = BufReader::new(stream.try_clone().unwrap());
+            let mut requests = Vec::new();
+            for line in reader.lines() {
+                let request = serde_json::from_str(&line.unwrap()).unwrap();
+                let response = match &request {
+                    Request::SaveProfileAs { .. } => save_response.clone(),
+                    Request::SetChain { .. } => Some(Response::Ok),
+                    Request::ListProfiles => Some(Response::Profiles {
+                        names: vec!["Default".into(), "Voice".into(), "Voice 2".into()],
+                    }),
+                    Request::ListPlugins => Some(Response::Plugins(Box::default())),
+                    Request::Status => {
+                        drop(service.take());
+                        Some(ready_status())
+                    }
+                    _ => panic!("unexpected request: {request:?}"),
+                };
+                requests.push(request);
+                if let Some(response) = response {
+                    writeln!(stream, "{}", serde_json::to_string(&response).unwrap()).unwrap();
+                } else {
+                    stream.shutdown(std::net::Shutdown::Write).unwrap();
+                }
+            }
+            requests
+        });
+
+        let result = session(client, &rx, &state, &egui::Context::default());
+        let requests = server.join().unwrap();
+        let state = state.lock().unwrap();
+        if disconnect {
+            assert_eq!(
+                result.unwrap_err().kind(),
+                std::io::ErrorKind::UnexpectedEof
+            );
+            assert!(matches!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            ));
+        } else {
+            result.unwrap();
+            assert_eq!(state.profiles, ["Default", "Voice", "Voice 2"]);
+            assert!(state.status.is_some());
+        }
+        (requests, state.messages.clone())
+    }
+
+    #[test]
+    fn rejected_preset_save_reports_error_without_sending_chain() {
+        let message = "could not save the current profile".to_string();
+        let (requests, messages) = run_preset_session(Some(Response::Error {
+            message: message.clone(),
+        }));
+        assert_eq!(
+            requests,
+            [
+                Request::SaveProfileAs {
+                    name: "Voice 2".into()
+                },
+                Request::ListProfiles,
+                Request::ListPlugins,
+                Request::Status,
+            ]
+        );
+        assert_eq!(messages, [(message, true)]);
+    }
+
+    #[test]
+    fn successful_preset_save_sends_chain_before_refresh() {
+        let (requests, messages) = run_preset_session(Some(Response::Ok));
+        assert_eq!(
+            requests,
+            [
+                Request::SaveProfileAs {
+                    name: "Voice 2".into()
+                },
+                Request::SetChain {
+                    chain: Profile::voice().chain
+                },
+                Request::ListProfiles,
+                Request::ListPlugins,
+                Request::Status,
+            ]
+        );
+        assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn unexpected_preset_save_response_does_not_send_chain() {
+        let (requests, messages) = run_preset_session(Some(ready_status()));
+        assert_eq!(
+            requests,
+            [
+                Request::SaveProfileAs {
+                    name: "Voice 2".into()
+                },
+                Request::ListProfiles,
+                Request::ListPlugins,
+                Request::Status,
+            ]
+        );
+        assert_eq!(
+            messages,
+            [(
+                "Unexpected response while saving the new profile".into(),
+                true
+            )]
+        );
+    }
+
+    #[test]
+    fn disconnected_preset_save_leaves_no_chain_to_send_after_reconnect() {
+        let (requests, messages) = run_preset_session(None);
+        assert_eq!(
+            requests,
+            [Request::SaveProfileAs {
+                name: "Voice 2".into()
+            }]
+        );
+        assert!(messages.is_empty());
+    }
+
     fn ready_status() -> super::Response {
         use super::{Response, Status};
 

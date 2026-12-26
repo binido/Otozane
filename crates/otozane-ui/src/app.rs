@@ -1036,14 +1036,13 @@ impl App {
                     .on_hover_text("Creates a new profile from this preset")
                     .clicked()
                 {
-                    // Keeps the current profile: switch to a new one, then fill it.
                     let name = unique_name(&self.profiles, "Voice");
-                    self.send(Request::SaveProfileAs { name });
                     // Preset creation replaces the chain, so do not treat it as name-only.
                     self.pending_profile_name = None;
-                    self.send(Request::SetChain {
-                        chain: otozane_core::config::Profile::voice().chain,
-                    });
+                    self.client.create_profile_from_preset(
+                        name,
+                        otozane_core::config::Profile::voice().chain,
+                    );
                 }
             },
         );
