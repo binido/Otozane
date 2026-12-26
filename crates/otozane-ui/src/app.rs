@@ -572,115 +572,25 @@ impl App {
         let Some(st) = self.status.clone() else {
             return;
         };
-        let p = theme::current(ui.ctx());
-        let (color, title, detail) = self.state(&p);
-
-        // Hero: what is happening right now, and the master switch.
-        card(ui, |ui| {
+        ui.scope(|ui| {
+            let p = theme::current(ui.ctx());
+            // Reserve room beside right-aligned controls for the floating scrollbar.
+            ui.set_width(ui.available_width() - 14.0);
+            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.heading("Overview");
+            ui.add_space(10.0);
             let from = client::Mode::of(&st);
             let mut mode = from;
-            let mut changed = false;
-            // The mode switch takes about 360 px; next to the status it would cover
-            // the title, so narrow windows put it on its own line.
-            let stacked = ui.available_width() < 600.0;
-            let status = |ui: &mut Ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(52.0, 52.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(rect.center(), 26.0, color.gamma_multiply(0.16));
-                let glyph = if st.processing_enabled && !st.muted {
-                    icons::MIC
-                } else {
-                    icons::MIC_OFF
-                };
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    glyph,
-                    egui::FontId::proportional(24.0),
-                    color,
-                );
-                ui.add_space(6.0);
-                ui.vertical(|ui| {
-                    ui.add_space(4.0);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add(egui::Label::new(widgets::medium(title).size(20.0)).truncate());
-                    let sub = if detail.is_empty() {
-                        "No input".to_string()
-                    } else {
-                        detail.clone()
-                    };
-                    ui.add(egui::Label::new(RichText::new(sub).weak()).truncate());
-                });
-            };
-            ui.horizontal(|ui| {
-                // Row as tall as the status icon, so the switch centers on it.
-                ui.set_min_height(52.0);
-                if stacked {
-                    status(ui);
-                } else {
-                    // Switch first, so the status gets only the width left of it.
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        changed = widgets::segmented(ui, &mut mode, &client::Mode::ALL);
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), status);
-                    });
-                }
-            });
-            if stacked {
-                ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    changed = widgets::segmented(ui, &mut mode, &client::Mode::ALL);
-                });
-            }
+            let changed = ui
+                .horizontal(|ui| widgets::segmented(ui, &mut mode, &client::Mode::ALL))
+                .inner;
             if changed {
                 for req in mode.requests(from) {
                     self.send(req);
                 }
             }
-            ui.add_space(8.0);
-            widgets::divider(ui);
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                let (glyph, c, text) = if st.virtual_source_ready {
-                    (
-                        icons::CIRCLE_CHECK,
-                        p.accent,
-                        format!(
-                            "Apps can record from \u{201c}{}\u{201d}",
-                            otozane_core::VIRTUAL_DEVICE
-                        ),
-                    )
-                } else if cfg!(target_os = "macos") {
-                    (
-                        icons::CIRCLE_ALERT,
-                        p.text_weak,
-                        "Otozane Microphone is not installed".into(),
-                    )
-                } else {
-                    (
-                        icons::CIRCLE_ALERT,
-                        p.text_weak,
-                        "Virtual microphone is not ready".into(),
-                    )
-                };
-                ui.label(icon(glyph, 14.0).color(c));
-                ui.label(RichText::new(text).small());
-                #[cfg(target_os = "macos")]
-                if !st.virtual_source_ready
-                    && crate::driver::can_install()
-                    && ui
-                        .add_enabled(!crate::driver::busy(), egui::Button::new("Install"))
-                        .clicked()
-                {
-                    self.last_driver_failure = None;
-                    crate::driver::install();
-                }
-            });
-        });
 
-        section(ui, "Levels");
-        card(ui, |ui| {
-            ui.add_space(4.0);
+            settings_group(ui, "Levels");
             widgets::meters(
                 ui,
                 &[
@@ -688,30 +598,65 @@ impl App {
                     ("Output", self.levels.1, self.holds[1].0),
                 ],
             );
-        });
-
-        widgets::section_with(ui, "Signal chain", |ui| {
-            if widgets::link(ui, "Edit effects").clicked() {
-                self.page = Page::Effects;
+            let explanation = match &st.capture {
+                CaptureState::Muted => Some("Choose On or No effects to resume microphone audio."),
+                CaptureState::Starting => Some("Waiting for the first audio from your microphone."),
+                CaptureState::Connecting(_) => {
+                    Some("Levels will appear when the microphone connects.")
+                }
+                CaptureState::WaitingForDevice(Some(_)) => {
+                    Some("Reconnect the microphone or choose another one below.")
+                }
+                CaptureState::WaitingForDevice(None) => Some("Connect a microphone to see levels."),
+                CaptureState::Error(_) => {
+                    Some("Try reconnecting the microphone or choosing another one below.")
+                }
+                CaptureState::Running(_) if widgets::meter_pos(self.holds[0].0) == 0.0 => {
+                    Some("Speak into the microphone to check the input level.")
+                }
+                CaptureState::Running(_)
+                    if st.virtual_source_ready && widgets::meter_pos(self.holds[1].0) == 0.0 =>
+                {
+                    Some("The output level is below the meter’s range.")
+                }
+                CaptureState::Running(_) => None,
+            };
+            if let Some(explanation) = explanation {
+                ui.label(RichText::new(explanation).weak());
+            } else {
+                // Reserve the hint's line while the meters receive audio.
+                ui.allocate_space(egui::vec2(
+                    0.0,
+                    ui.text_style_height(&egui::TextStyle::Body),
+                ));
             }
-        });
-        card(ui, |ui| {
-            if !st.processing_enabled || st.muted {
-                ui.multiply_opacity(0.45);
+            if !st.virtual_source_ready {
+                let text = if cfg!(target_os = "macos") {
+                    "Install Otozane Microphone to use it in other apps."
+                } else {
+                    "Apps cannot record yet. The virtual microphone is unavailable."
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(icon(icons::CIRCLE_ALERT, 14.0).color(p.text_weak));
+                    ui.label(RichText::new(text).weak());
+                    #[cfg(target_os = "macos")]
+                    if crate::driver::can_install()
+                        && ui
+                            .add_enabled(!crate::driver::busy(), egui::Button::new("Install"))
+                            .clicked()
+                    {
+                        self.last_driver_failure = None;
+                        crate::driver::install();
+                    }
+                });
             }
-            self.chain_strip(ui, &st);
-        });
 
-        section(ui, "Input");
-        card(ui, |ui| {
-            self.device_row(ui, &st);
-            widgets::divider(ui);
-            let profiles = self.profiles.clone();
-            row(
-                ui,
-                "Profile",
-                Some("Effect chain and all its settings"),
-                |ui| {
+            settings_group(ui, "Input");
+            ui.scope(|ui| {
+                self.device_row(ui, &st);
+                widgets::divider(ui);
+                let profiles = self.profiles.clone();
+                row(ui, "Profile", None, |ui| {
                     egui::ComboBox::from_id_salt("profile")
                         .selected_text(&st.active_profile)
                         .width(240.0)
@@ -726,20 +671,35 @@ impl App {
                                 }
                             }
                         });
-                },
-            );
-            widgets::divider(ui);
-            row(
-                ui,
-                "Listen to myself",
-                Some("Plays the processed microphone to your output. Use headphones"),
-                |ui| {
-                    let mut on = st.monitoring;
-                    if widgets::switch(ui, &mut on).changed() {
-                        self.send(Request::SetMonitor { on });
+                });
+                widgets::divider(ui);
+                row(
+                    ui,
+                    "Listen to myself",
+                    Some("Use headphones to avoid feedback."),
+                    |ui| {
+                        let mut on = st.monitoring;
+                        if widgets::switch(ui, &mut on).changed() {
+                            self.send(Request::SetMonitor { on });
+                        }
+                    },
+                );
+            });
+            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.label(widgets::medium("Signal chain").size(17.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::link(ui, "Edit effects").clicked() {
+                        self.page = Page::Effects;
                     }
-                },
-            );
+                });
+            });
+            ui.scope(|ui| {
+                if !st.processing_enabled || st.muted {
+                    ui.multiply_opacity(0.45);
+                }
+                self.chain_strip(ui, &st);
+            });
         });
     }
 
@@ -762,28 +722,66 @@ impl App {
             }
             ui.add(
                 b.fill(fill)
+                    .truncate()
                     .corner_radius(8)
                     .min_size(egui::vec2(0.0, 32.0)),
             )
         };
-        // As tall as a chip, so an arrow that wraps to a new line stays centered on it.
+        const ARROW_WIDTH: f32 = 14.0;
+        const PATH_GAP: f32 = 4.0;
+        let width = |label: String, style: egui::TextStyle| {
+            egui::WidgetText::from(label)
+                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+                .size()
+                .x
+                .ceil()
+        };
+        let input = icon_text(icons::MIC, "Microphone");
+        let output = icon_text(icons::RADIO, otozane_core::VIRTUAL_DEVICE);
+        let button_padding = 2.0 * ui.spacing().button_padding.x;
+        let effects_width: f32 = self
+            .chain
+            .iter()
+            .map(|effect| {
+                let name = effect.display_name();
+                let normal = width(
+                    icon_text(effects::kind_icon(effect.kind), name),
+                    egui::TextStyle::Button,
+                );
+                let error = width(
+                    icon_text(icons::CIRCLE_ALERT, name),
+                    egui::TextStyle::Button,
+                );
+                normal.max(error) + button_padding
+            })
+            .sum();
+        let required_width = width(input.clone(), egui::TextStyle::Body)
+            + width(output.clone(), egui::TextStyle::Body)
+            + effects_width
+            + (self.chain.len() + 1) as f32 * (ARROW_WIDTH + 2.0 * PATH_GAP);
+        let vertical = ui.available_width() < 600.0 || required_width > ui.available_width();
         let arrow = |ui: &mut Ui| {
-            let (rect, _) = ui.allocate_exact_size(egui::vec2(14.0, 32.0), egui::Sense::hover());
+            let size = if vertical {
+                egui::vec2(32.0, ARROW_WIDTH)
+            } else {
+                egui::vec2(ARROW_WIDTH, 32.0)
+            };
+            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                icons::ARROW_RIGHT,
+                if vertical {
+                    icons::ARROW_DOWN
+                } else {
+                    icons::ARROW_RIGHT
+                },
                 egui::FontId::proportional(14.0),
                 p.text_weak,
             );
         };
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(6.0, 8.0);
-            let input = match &st.input_device {
-                None => "Microphone".to_string(),
-                Some(n) => device_label(st, Some(n)),
-            };
-            chip(ui, icons::MIC, &input, p.raised, p.text, false);
+        let path = |ui: &mut Ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(PATH_GAP, 2.0);
+            ui.label(RichText::new(input).color(p.text_weak));
             for i in 0..self.chain.len() {
                 arrow(ui);
                 let e = &self.chain[i];
@@ -830,20 +828,15 @@ impl App {
                     self.send(Request::SetEffectEnabled { id, enabled: !on });
                 }
             }
-            if self.chain.is_empty() {
-                arrow(ui);
-                ui.label(RichText::new("no effects").weak().italics());
-            }
             arrow(ui);
-            chip(
-                ui,
-                icons::RADIO,
-                otozane_core::VIRTUAL_DEVICE,
-                p.raised,
-                p.text,
-                false,
-            );
-        });
+            ui.label(RichText::new(output).color(p.text_weak))
+                .on_hover_text("Select this microphone in the app you want to record with.");
+        };
+        if vertical {
+            ui.vertical(path);
+        } else {
+            ui.horizontal(path);
+        }
     }
 
     fn device_row(&mut self, ui: &mut Ui, st: &Status) {
