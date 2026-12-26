@@ -590,7 +590,7 @@ impl App {
                 }
             }
 
-            settings_group(ui, "Levels");
+            section(ui, "Levels");
             widgets::meters(
                 ui,
                 &[
@@ -651,7 +651,7 @@ impl App {
                 });
             }
 
-            settings_group(ui, "Input");
+            section(ui, "Input");
             ui.scope(|ui| {
                 self.device_row(ui, &st);
                 widgets::divider(ui);
@@ -996,7 +996,7 @@ impl App {
                 });
         }
 
-        settings_group(ui, "New profile");
+        section(ui, "New profile");
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width(), 40.0),
             egui::Layout::right_to_left(egui::Align::Center),
@@ -1025,7 +1025,7 @@ impl App {
             },
         );
 
-        settings_group(ui, "Presets");
+        section(ui, "Presets");
         row(
             ui,
             "Voice",
@@ -1055,7 +1055,7 @@ impl App {
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.heading("Settings");
         let status = self.status.clone();
-        settings_group(ui, "Audio");
+        section(ui, "Audio");
         #[cfg(target_os = "macos")]
         self.driver_settings(ui);
         if let Some(st) = &status {
@@ -1084,7 +1084,7 @@ impl App {
             });
         }
         self.startup_settings(ui);
-        settings_group(ui, "Application");
+        section(ui, "Application");
         row(ui, "Theme", None, |ui| {
             let mut choice = self.settings.theme;
             if widgets::segmented(
@@ -1105,7 +1105,7 @@ impl App {
         if let Some(st) = &status {
             self.diagnostics_section(ui, st);
         }
-        settings_group(ui, "About");
+        section(ui, "About");
         if about::section(ui) {
             let state = self.client.state.clone();
             let report_error = move |error| {
@@ -1231,7 +1231,7 @@ impl App {
     }
 
     fn startup_settings(&mut self, ui: &mut Ui) {
-        settings_group(ui, "Startup and closing");
+        section(ui, "Startup and closing");
         let pending = self.setting_stop_on_close.is_some();
         let mut stop = self.setting_stop_on_close.unwrap_or(self.stop_on_close);
         let hint = if pending {
@@ -1293,7 +1293,7 @@ impl App {
     }
 
     fn diagnostics_section(&mut self, ui: &mut Ui, st: &Status) {
-        settings_group(ui, "Diagnostics");
+        section(ui, "Diagnostics");
         let running = matches!(st.capture, CaptureState::Running(_));
         let summary = if running {
             format!(
@@ -1567,12 +1567,6 @@ fn format_rate_khz(hz: u32) -> String {
     } else {
         format!("{hz} Hz")
     }
-}
-
-fn settings_group(ui: &mut Ui, label: &str) {
-    ui.add_space(16.0);
-    ui.label(widgets::medium(label).size(17.0));
-    ui.add_space(2.0);
 }
 
 fn device_label(st: &Status, name: Option<&str>) -> String {
