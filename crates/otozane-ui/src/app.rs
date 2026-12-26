@@ -903,218 +903,157 @@ impl App {
             return;
         };
         let p = theme::current(ui.ctx());
+        ui.set_width(ui.available_width() - 14.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.heading("Profiles");
+        ui.add_space(16.0);
         ui.horizontal(|ui| {
-            ui.vertical(|ui| {
-                widgets::heading(
-                    ui,
-                    "Profiles",
-                    Some("Each profile keeps an effect chain with all its settings. The active one saves automatically."),
-                );
+            ui.label(widgets::medium("Saved profiles").size(17.0));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::link(ui, icon_text(icons::UPLOAD, "Import"))
+                    .on_hover_text("Import a profile from a .toml file")
+                    .clicked()
+                {
+                    self.client.import_profile();
+                }
             });
         });
-        widgets::section_with(ui, "Saved profiles", |ui| {
-            if widgets::link(ui, icon_text(icons::UPLOAD, "Import"))
-                .on_hover_text("Import a profile from a .toml file")
-                .clicked()
-            {
-                self.client.import_profile();
+        let names = self.profiles.clone();
+        for (i, name) in names.iter().enumerate() {
+            if i > 0 {
+                widgets::divider(ui);
             }
-        });
-        card(ui, |ui| {
-            let names = self.profiles.clone();
-            for (i, name) in names.iter().enumerate() {
-                if i > 0 {
-                    widgets::divider(ui);
-                }
-                let is_active = *name == active;
-                if let Some((from, to)) = &mut self.renaming
-                    && from == name
-                {
-                    let mut commit = None;
-                    ui.horizontal(|ui| {
-                        ui.set_min_height(40.0);
-                        let r = ui.add(egui::TextEdit::singleline(to).desired_width(260.0));
-                        r.request_focus();
-                        if ui.add(widgets::primary(ui, "Rename")).clicked()
-                            || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                        {
-                            commit = Some(true);
-                        }
-                        if ui.button("Cancel").clicked()
-                            || ui.input(|i| i.key_pressed(egui::Key::Escape))
-                        {
-                            commit = Some(false);
-                        }
-                    });
-                    if let Some(ok) = commit {
-                        let (from, to) = self.renaming.take().unwrap();
-                        if ok && from != to && !to.trim().is_empty() {
-                            self.send(Request::RenameProfile {
-                                from,
-                                to: to.trim().to_string(),
-                            });
-                        }
-                    }
-                    continue;
-                }
+            let is_active = *name == active;
+            if let Some((from, to)) = &mut self.renaming
+                && from == name
+            {
+                let mut commit = None;
                 ui.horizontal(|ui| {
                     ui.set_min_height(40.0);
-                    let glyph = if is_active {
-                        icons::CIRCLE_CHECK
-                    } else {
-                        icons::BOOKMARK
-                    };
-                    ui.label(icon(glyph, 16.0).color(if is_active {
-                        p.accent
-                    } else {
-                        p.text_weak
-                    }));
-                    if is_active {
-                        ui.label(widgets::medium(name));
-                        widgets::badge(ui, "Active", p.accent, p.accent_soft);
-                    } else {
-                        ui.label(name);
-                    }
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        // The active profile cannot be deleted. Its button is hidden
-                        // but keeps its place, so the icons line up across rows.
-                        let delete = ui
-                            .scope(|ui| {
-                                if is_active {
-                                    ui.set_invisible();
-                                }
-                                widgets::icon_button(ui, icons::TRASH_2, "Delete")
-                            })
-                            .inner;
-                        if !is_active && delete.clicked() {
-                            self.send(Request::DeleteProfile { name: name.clone() });
-                        }
-                        if widgets::icon_button(ui, icons::DOWNLOAD, "Export to a file").clicked() {
-                            self.send(Request::GetProfile { name: name.clone() });
-                        }
-                        if widgets::icon_button(ui, icons::PENCIL, "Rename").clicked() {
-                            self.renaming = Some((name.clone(), name.clone()));
-                        }
-                        if !is_active && ui.add(widgets::tonal(ui, "Switch to")).clicked() {
-                            self.send(Request::LoadProfile { name: name.clone() });
-                        }
-                    });
-                });
-            }
-        });
-
-        section(ui, "New profile");
-        card(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.set_min_height(40.0);
-                let name = self.new_profile.trim().to_string();
-                let w = ui.available_width() - 190.0;
-                let r = ui.add(
-                    egui::TextEdit::singleline(&mut self.new_profile)
-                        .hint_text("Name, e.g. Streaming")
-                        .desired_width(w.max(120.0)),
-                );
-                let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if (ui
-                        .add_enabled(
-                            !name.is_empty(),
-                            widgets::primary(ui, icon_text(icons::SAVE, "Save current chain")),
-                        )
-                        .clicked()
-                        || enter)
-                        && !name.is_empty()
+                    let r = ui.add(egui::TextEdit::singleline(to).desired_width(260.0));
+                    r.request_focus();
+                    if ui.add(widgets::primary(ui, "Rename")).clicked()
+                        || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {
-                        self.send(Request::SaveProfileAs { name });
-                        self.new_profile.clear();
+                        commit = Some(true);
+                    }
+                    if ui.button("Cancel").clicked()
+                        || ui.input(|i| i.key_pressed(egui::Key::Escape))
+                    {
+                        commit = Some(false);
                     }
                 });
-            });
-        });
-
-        section(ui, "Presets");
-        card(ui, |ui| {
-            // The text is laid out up front, so a wrapped description sets the row height
-            // and wraps before the Create button instead of running under it.
-            let create = icon_text(icons::PLUS, "Create");
-            let gap = ui.spacing().item_spacing.x;
-            let button_w = egui::WidgetText::from(widgets::medium(create.as_str()))
-                .into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Extend),
-                    f32::INFINITY,
-                    egui::TextStyle::Body,
-                )
-                .size()
-                .x
-                + 2.0 * ui.spacing().button_padding.x;
-            let w = ui.available_width() - 36.0 - button_w - 3.0 * gap;
-            let wrap = Some(egui::TextWrapMode::Wrap);
-            let chain = otozane_core::config::Profile::voice().chain;
-            let ai = chain.iter().any(|e| e.kind.is_ai());
-            let heavy = chain.iter().any(|e| e.kind.is_heavy());
-            let badges_size = effects::badges_size(ui, ai, heavy);
-            let title = egui::WidgetText::from(widgets::medium("Voice")).into_galley(
-                ui,
-                wrap,
-                w - badges_size.x,
-                egui::TextStyle::Body,
-            );
-            let title_h = title.size().y.max(badges_size.y);
-            let desc = egui::WidgetText::from(
-                RichText::new(
-                    "Gain, noise suppression with voice detection, gate, compressor, limiter",
-                )
-                .small()
-                .weak(),
-            )
-            .into_galley(ui, wrap, w, egui::TextStyle::Body);
-            let text_h = title_h + desc.size().y + 2.0;
-            let row_h = text_h.max(48.0);
-            ui.horizontal(|ui| {
-                ui.set_min_height(row_h);
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(36.0, 36.0), egui::Sense::hover());
-                ui.painter().rect_filled(rect, 10.0, p.accent_soft);
-                ui.painter().text(
-                    rect.center(),
-                    egui::Align2::CENTER_CENTER,
-                    icons::SPARKLES,
-                    egui::FontId::proportional(17.0),
-                    p.accent,
-                );
-                ui.vertical(|ui| {
-                    // A child column is laid out top-down, so the offset to the row centre is added by hand.
-                    ui.set_max_width(w);
-                    ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.add_space((row_h - text_h) / 2.0);
-                    // Not ui.horizontal, which is at least a control tall and would break text_h.
-                    ui.allocate_ui_with_layout(
-                        egui::vec2(w, title_h),
-                        egui::Layout::left_to_right(egui::Align::Center),
+                if let Some(ok) = commit {
+                    let (from, to) = self.renaming.take().unwrap();
+                    if ok && from != to && !to.trim().is_empty() {
+                        self.send(Request::RenameProfile {
+                            from,
+                            to: to.trim().to_string(),
+                        });
+                    }
+                }
+                continue;
+            }
+            let title = if is_active {
+                format!("{name} (active)")
+            } else {
+                name.clone()
+            };
+            Frame::new()
+                .fill(if is_active {
+                    p.accent_soft
+                } else {
+                    egui::Color32::TRANSPARENT
+                })
+                .corner_radius(8)
+                .inner_margin(Margin::symmetric(8, 4))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    row(
+                        ui,
+                        &title,
+                        is_active.then_some("Changes save automatically"),
                         |ui| {
-                            ui.label(title);
-                            effects::badges(ui, ai, heavy);
+                            // The active profile cannot be deleted. Its button is hidden
+                            // but keeps its place, so the icons line up across rows.
+                            let delete = ui
+                                .scope(|ui| {
+                                    if is_active {
+                                        ui.set_invisible();
+                                    }
+                                    widgets::icon_button(ui, icons::TRASH_2, "Delete")
+                                })
+                                .inner;
+                            if !is_active && delete.clicked() {
+                                self.send(Request::DeleteProfile { name: name.clone() });
+                            }
+                            if widgets::icon_button(ui, icons::DOWNLOAD, "Export to a file")
+                                .clicked()
+                            {
+                                self.send(Request::GetProfile { name: name.clone() });
+                            }
+                            if widgets::icon_button(ui, icons::PENCIL, "Rename").clicked() {
+                                self.renaming = Some((name.clone(), name.clone()));
+                            }
+                            if !is_active && ui.add(widgets::tonal(ui, "Switch to")).clicked() {
+                                self.send(Request::LoadProfile { name: name.clone() });
+                            }
                         },
                     );
-                    ui.label(desc);
                 });
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui
-                        .add(widgets::tonal(ui, create))
-                        .on_hover_text("Creates a new profile from this preset")
-                        .clicked()
-                    {
-                        // Keeps the current profile: switch to a new one, then fill it.
-                        let name = unique_name(&self.profiles, "Voice");
-                        self.send(Request::SaveProfileAs { name });
-                        // Preset creation replaces the chain, so do not treat it as name-only.
-                        self.pending_profile_name = None;
-                        self.send(Request::SetChain { chain });
-                    }
-                });
-            });
-        });
+        }
+
+        settings_group(ui, "New profile");
+        ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), 40.0),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let name = self.new_profile.trim().to_owned();
+                let save = ui
+                    .add_enabled(
+                        !name.is_empty(),
+                        widgets::primary(ui, icon_text(icons::SAVE, "Save as new profile")),
+                    )
+                    .clicked();
+                let input = ui
+                    .with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        ui.add(
+                            egui::TextEdit::singleline(&mut self.new_profile)
+                                .hint_text("Name")
+                                .desired_width(ui.available_width()),
+                        )
+                    })
+                    .inner;
+                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                if (save || enter) && !name.is_empty() {
+                    self.send(Request::SaveProfileAs { name });
+                    self.new_profile.clear();
+                }
+            },
+        );
+
+        settings_group(ui, "Presets");
+        row(
+            ui,
+            "Voice",
+            Some("Gain, noise suppression with voice detection, gate, compressor, limiter"),
+            |ui| {
+                if ui
+                    .add(widgets::tonal(ui, icon_text(icons::PLUS, "Create")))
+                    .on_hover_text("Creates a new profile from this preset")
+                    .clicked()
+                {
+                    // Keeps the current profile: switch to a new one, then fill it.
+                    let name = unique_name(&self.profiles, "Voice");
+                    self.send(Request::SaveProfileAs { name });
+                    // Preset creation replaces the chain, so do not treat it as name-only.
+                    self.pending_profile_name = None;
+                    self.send(Request::SetChain {
+                        chain: otozane_core::config::Profile::voice().chain,
+                    });
+                }
+            },
+        );
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
