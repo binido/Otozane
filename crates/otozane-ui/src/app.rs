@@ -847,42 +847,53 @@ impl App {
     }
 
     fn device_row(&mut self, ui: &mut Ui, st: &Status) {
+        let settings = self.page == Page::Settings;
         row(
             ui,
             "Microphone",
-            Some("\u{201c}Automatic\u{201d} follows the system default"),
+            (!settings).then_some("\u{201c}Automatic\u{201d} follows the system default"),
             |ui| {
                 let selected = match &st.input_device {
                     None => "Automatic".to_string(),
                     Some(name) => device_label(st, Some(name)),
                 };
-                egui::ComboBox::from_id_salt("device")
-                    .selected_text(selected)
-                    .width(240.0)
-                    .show_ui(ui, |ui| {
+                let menu = egui::ComboBox::from_id_salt("device")
+                    .selected_text(selected.as_str())
+                    .width(240.0);
+                let menu = if settings { menu.truncate() } else { menu };
+                let response = menu.show_ui(ui, |ui| {
+                    if ui
+                        .selectable_label(st.input_device.is_none(), "Automatic")
+                        .clicked()
+                    {
+                        self.send(Request::SetInput { device: None });
+                    }
+                    for d in &st.devices {
+                        let current = st.input_device.as_deref() == Some(&d.name);
+                        let mut label = d.description.clone();
+                        if d.is_virtual {
+                            label.push_str("  (virtual)");
+                        }
                         if ui
-                            .selectable_label(st.input_device.is_none(), "Automatic")
+                            .selectable_label(current, label)
+                            .on_hover_text(&d.name)
                             .clicked()
                         {
-                            self.send(Request::SetInput { device: None });
+                            self.send(Request::SetInput {
+                                device: Some(d.name.clone()),
+                            });
                         }
-                        for d in &st.devices {
-                            let current = st.input_device.as_deref() == Some(&d.name);
-                            let mut label = d.description.clone();
-                            if d.is_virtual {
-                                label.push_str("  (virtual)");
-                            }
-                            if ui
-                                .selectable_label(current, label)
-                                .on_hover_text(&d.name)
-                                .clicked()
-                            {
-                                self.send(Request::SetInput {
-                                    device: Some(d.name.clone()),
-                                });
-                            }
-                        }
-                    });
+                    }
+                });
+                if settings {
+                    response
+                        .response
+                        .on_hover_text(if st.input_device.is_none() {
+                            "Follows the default physical microphone".to_owned()
+                        } else {
+                            selected
+                        });
+                }
             },
         );
     }
@@ -1107,161 +1118,62 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
-        widgets::heading(ui, "Settings", None);
-        section(ui, "Appearance");
-        card(ui, |ui| {
-            row(ui, "Theme", None, |ui| {
-                let mut choice = self.settings.theme;
-                if widgets::segmented(
-                    ui,
-                    &mut choice,
-                    &[
-                        (ThemeChoice::System, "System"),
-                        (ThemeChoice::Light, "Light"),
-                        (ThemeChoice::Dark, "Dark"),
-                    ],
-                ) {
-                    self.settings.theme = choice;
-                    theme::apply(ui.ctx(), choice);
-                    UiSettings::modify(|settings| settings.theme = choice);
-                }
-            });
-        });
-        self.updates_section(ui);
+        // Leave room for the floating scrollbar beside the right-aligned controls.
+        ui.set_width(ui.available_width() - 14.0);
+        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.heading("Settings");
+        let status = self.status.clone();
+        settings_group(ui, "Audio");
         #[cfg(target_os = "macos")]
-        {
-            let p = theme::current(ui.ctx());
-            section(ui, "Virtual microphone");
-            card(ui, |ui| {
-                let installed = crate::driver::installed();
-                let busy = crate::driver::busy();
-                let sub = if busy {
-                    "Updating Otozane Microphone..."
-                } else if installed && self.driver_needs_reinstall {
-                    "Installed from another release. Reinstall it to match Otozane"
-                } else if installed {
-                    "Installed. Apps record from \u{201c}Otozane Microphone\u{201d}"
+        self.driver_settings(ui);
+        if let Some(st) = &status {
+            self.audio_settings(ui, st);
+        } else {
+            ui.vertical(|ui| {
+                ui.set_min_height(93.0);
+                if matches!(self.connection, Connection::Disconnected(_)) {
+                    row(
+                        ui,
+                        "Audio service stopped",
+                        Some("Start the service to choose a microphone."),
+                        |ui| {
+                            if ui.add(widgets::primary(ui, "Start service")).clicked()
+                                && let Err(error) = self.start_service()
+                            {
+                                self.toast_error(format!(
+                                    "Could not start the audio service: {error}"
+                                ));
+                            }
+                        },
+                    );
                 } else {
-                    "Not installed. Asks for the administrator password"
-                };
-                row(ui, "Otozane Microphone", Some(sub), |ui| {
-                    if installed
-                        && ui
-                            .add_enabled(!busy, widgets::danger(ui, "Remove"))
-                            .clicked()
-                    {
-                        self.last_driver_failure = None;
-                        crate::driver::remove();
-                    }
-                    let label = if installed { "Reinstall" } else { "Install" };
-                    if crate::driver::can_install()
-                        && ui.add_enabled(!busy, widgets::tonal(ui, label)).clicked()
-                    {
-                        self.last_driver_failure = None;
-                        crate::driver::install();
-                    }
-                });
-                if let Some(message) = &self.last_driver_failure {
-                    widgets::divider(ui);
-                    self.error_row(ui, &p, message);
+                    ui.label("Connecting to the audio service…");
                 }
             });
         }
-        section(ui, "Background");
-        card(ui, |ui| {
-            row(
+        self.startup_settings(ui);
+        settings_group(ui, "Application");
+        row(ui, "Theme", None, |ui| {
+            let mut choice = self.settings.theme;
+            if widgets::segmented(
                 ui,
-                "Stop processing when the window is closed",
-                Some("Otozane Microphone stays available and outputs silence"),
-                |ui| {
-                    let mut enabled = self.setting_stop_on_close.unwrap_or(self.stop_on_close);
-                    ui.add_enabled_ui(self.setting_stop_on_close.is_none(), |ui| {
-                        if widgets::switch(ui, &mut enabled).changed() {
-                            self.setting_stop_on_close = Some(enabled);
-                            self.client.set_stop_on_close(enabled);
-                        }
-                    });
-                },
-            );
-            widgets::divider(ui);
-            let stop_on_close = self.stop_on_close;
-            let login_disabled = if stop_on_close {
-                Some("Unavailable while stop on close is enabled")
-            } else if self.stop_on_close_unconfirmed {
-                Some("Stop on close save is unconfirmed. Retry the setting to confirm.")
-            } else {
-                None
-            };
-            let can_autostart = login_disabled.is_none() && self.setting_stop_on_close.is_none();
-            row(
-                ui,
-                "Start with session",
-                Some(login_disabled.unwrap_or("Runs the audio service when you log in")),
-                |ui| {
-                    let mut on = self.autostart && !stop_on_close;
-                    if ui
-                        .add_enabled_ui(can_autostart, |ui| widgets::switch(ui, &mut on))
-                        .inner
-                        .changed()
-                    {
-                        let running = self.connection == Connection::Connected;
-                        match client::set_autostart(on, !running) {
-                            Ok(()) => self.autostart = on,
-                            Err(e) => self.toasts.push((
-                                format!("Could not change autostart: {e}"),
-                                Instant::now(),
-                                true,
-                            )),
-                        }
-                    }
-                },
-            );
-            // macOS has no tray, so the window cannot start hidden.
-            if !cfg!(target_os = "macos") {
-                widgets::divider(ui);
-                let hint = login_disabled.unwrap_or(if self.has_tray {
-                    "Starts this window hidden in the tray when you log in"
-                } else {
-                    "Needs a system tray, none is running"
-                });
-                row(ui, "Open in tray at login", Some(hint), |ui| {
-                    let mut on = self.login_window && !stop_on_close;
-                    ui.add_enabled_ui(can_autostart && (self.has_tray || on), |ui| {
-                        if widgets::switch(ui, &mut on).changed() {
-                            match client::set_login_window(on) {
-                                Ok(()) => self.login_window = on,
-                                Err(e) => self.toasts.push((
-                                    format!("Could not change login autostart: {e}"),
-                                    Instant::now(),
-                                    true,
-                                )),
-                            }
-                        }
-                    });
-                });
-            }
-            if self.status.is_some() || stop_on_close {
-                widgets::divider(ui);
-                let sub = if stop_on_close {
-                    "Starts when you open Otozane and stops when you close the window"
-                } else if self.has_tray && cfg!(target_os = "macos") {
-                    "Keeps running when this window is closed; Otozane stays in the menu bar"
-                } else if self.has_tray {
-                    "Keeps running when this window is closed; the window hides to the tray"
-                } else {
-                    "Keeps running when this window is closed"
-                };
-                row(ui, "Audio service", Some(sub), |ui| {
-                    if self.status.is_some()
-                        && ui
-                            .add(widgets::danger(ui, icon_text(icons::POWER, "Stop")))
-                            .clicked()
-                    {
-                        self.send(Request::Shutdown);
-                    }
-                });
+                &mut choice,
+                &[
+                    (ThemeChoice::System, "System"),
+                    (ThemeChoice::Light, "Light"),
+                    (ThemeChoice::Dark, "Dark"),
+                ],
+            ) {
+                self.settings.theme = choice;
+                theme::apply(ui.ctx(), choice);
+                UiSettings::modify(|settings| settings.theme = choice);
             }
         });
+        self.updates_section(ui);
+        if let Some(st) = &status {
+            self.diagnostics_section(ui, st);
+        }
+        settings_group(ui, "About");
         if about::section(ui) {
             let state = self.client.state.clone();
             let report_error = move |error| {
@@ -1275,58 +1187,196 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
-        let Some(st) = self.status.clone() else {
-            return;
-        };
-        section(ui, "Audio");
-        card(ui, |ui| {
-            self.device_row(ui, &st);
-            widgets::divider(ui);
-            let rate = format_rate_khz(st.diagnostics.sample_rate);
-            row(ui, "Format", Some(&rate), |ui| {
-                let mut channels = st.diagnostics.channels;
-                if widgets::segmented(ui, &mut channels, &[(1, "Mono"), (2, "Stereo")]) {
-                    self.send(Request::SetChannels { channels });
+    }
+
+    #[cfg(target_os = "macos")]
+    fn driver_settings(&mut self, ui: &mut Ui) {
+        let p = theme::current(ui.ctx());
+        let installed = crate::driver::installed();
+        let busy = crate::driver::busy();
+        let needs_attention =
+            !installed || busy || self.driver_needs_reinstall || self.last_driver_failure.is_some();
+        let mut controls = |ui: &mut Ui| {
+            let sub = if busy {
+                "Updating Otozane Microphone..."
+            } else if installed && self.driver_needs_reinstall {
+                "Installed from another release. Reinstall it to match Otozane"
+            } else if installed {
+                "Installed. Apps record from \u{201c}Otozane Microphone\u{201d}"
+            } else {
+                "Otozane Microphone is not installed."
+            };
+            ui.label(sub);
+            ui.label(
+                egui::RichText::new(
+                    "Changes require administrator access and restart system audio.",
+                )
+                .small()
+                .weak(),
+            );
+            ui.horizontal_wrapped(|ui| {
+                if installed
+                    && ui
+                        .add_enabled(!busy, widgets::danger(ui, "Remove"))
+                        .clicked()
+                {
+                    self.last_driver_failure = None;
+                    crate::driver::remove();
+                }
+                let label = if installed { "Reinstall" } else { "Install" };
+                if crate::driver::can_install()
+                    && ui.add_enabled(!busy, widgets::tonal(ui, label)).clicked()
+                {
+                    self.last_driver_failure = None;
+                    crate::driver::install();
                 }
             });
-            #[cfg(target_os = "macos")]
-            {
+            if let Some(message) = &self.last_driver_failure {
                 widgets::divider(ui);
-                let active_rate = st.diagnostics.capture_sample_rate;
-                let sub = if active_rate == 0 {
-                    "48 kHz matches Otozane Microphone and avoids resampling".to_string()
-                } else if active_rate == st.diagnostics.sample_rate {
-                    format!(
-                        "Active: {} (matches Otozane Microphone)",
-                        format_rate_khz(active_rate)
-                    )
-                } else {
-                    format!(
-                        "Active: {} (resampled to {})",
-                        format_rate_khz(active_rate),
-                        format_rate_khz(st.diagnostics.sample_rate)
-                    )
-                };
-                row(ui, "Input sample rate", Some(&sub), |ui| {
-                    let mut selected = st.input_sample_rate;
-                    if widgets::segmented(
-                        ui,
-                        &mut selected,
-                        &[
-                            (None, "Auto"),
-                            (Some(44_100), "44.1 kHz"),
-                            (Some(48_000), "48 kHz"),
-                        ],
-                    ) {
-                        self.send(Request::SetInputSampleRate {
-                            sample_rate: selected,
-                        });
-                    }
-                });
+                self.error_row(ui, &p, message);
+            }
+        };
+        if needs_attention {
+            ui.label(widgets::medium("Virtual microphone"));
+            controls(ui);
+        } else {
+            ui.collapsing("Virtual microphone", controls);
+        }
+        widgets::divider(ui);
+    }
+
+    fn audio_settings(&mut self, ui: &mut Ui, st: &Status) {
+        self.device_row(ui, st);
+        widgets::divider(ui);
+        let rate = format_rate_khz(st.diagnostics.sample_rate);
+        row(ui, "Channels", Some(&rate), |ui| {
+            let mut channels = st.diagnostics.channels;
+            if widgets::segmented(ui, &mut channels, &[(1, "Mono"), (2, "Stereo")]) {
+                self.send(Request::SetChannels { channels });
             }
         });
-        section(ui, "Diagnostics");
-        card(ui, |ui| {
+        #[cfg(target_os = "macos")]
+        {
+            widgets::divider(ui);
+            let active_rate = st.diagnostics.capture_sample_rate;
+            let sub = if active_rate == 0 {
+                None
+            } else if active_rate == st.diagnostics.sample_rate {
+                Some(format!("Active: {}", format_rate_khz(active_rate)))
+            } else {
+                Some(format!(
+                    "{} resampled to {}",
+                    format_rate_khz(active_rate),
+                    format_rate_khz(st.diagnostics.sample_rate)
+                ))
+            };
+            let mut controls = |ui: &mut Ui| {
+                let mut selected = st.input_sample_rate;
+                if widgets::segmented(
+                    ui,
+                    &mut selected,
+                    &[
+                        (None, "Auto"),
+                        (Some(44_100), "44.1 kHz"),
+                        (Some(48_000), "48 kHz"),
+                    ],
+                ) {
+                    self.send(Request::SetInputSampleRate {
+                        sample_rate: selected,
+                    });
+                }
+            };
+            if ui.available_width() < 520.0 {
+                ui.label("Input sample rate");
+                if let Some(hint) = sub {
+                    ui.label(RichText::new(hint).small().weak());
+                }
+                controls(ui);
+            } else {
+                row(ui, "Input sample rate", sub.as_deref(), controls);
+            }
+        }
+    }
+
+    fn startup_settings(&mut self, ui: &mut Ui) {
+        settings_group(ui, "Startup and closing");
+        let pending = self.setting_stop_on_close.is_some();
+        let mut stop = self.setting_stop_on_close.unwrap_or(self.stop_on_close);
+        let hint = if pending {
+            "Saving…"
+        } else if self.stop_on_close_unconfirmed {
+            "Could not confirm the change. Try again before setting login options."
+        } else if stop {
+            "Otozane Microphone sends silence on close. Login options are disabled."
+        } else if self.status.is_none() {
+            "Closing the window won’t stop the audio service."
+        } else {
+            "Processing continues when you close the window."
+        };
+        if ui
+            .add_enabled_ui(!pending, |ui| {
+                widgets::switch_row(ui, "Stop processing on close", Some(hint), &mut stop)
+            })
+            .inner
+            .changed()
+        {
+            self.setting_stop_on_close = Some(stop);
+            self.client.set_stop_on_close(stop);
+        }
+        let can_start = !self.stop_on_close
+            && !self.stop_on_close_unconfirmed
+            && self.setting_stop_on_close.is_none();
+        widgets::divider(ui);
+        let mut on = self.autostart && !self.stop_on_close;
+        if ui
+            .add_enabled_ui(can_start, |ui| {
+                widgets::switch_row(ui, "Start processing at login", None, &mut on)
+            })
+            .inner
+            .changed()
+        {
+            let running = self.connection == Connection::Connected;
+            match client::set_autostart(on, !running) {
+                Ok(()) => self.autostart = on,
+                Err(e) => self.toast_error(format!("Could not change autostart: {e}")),
+            }
+        }
+        if !cfg!(target_os = "macos") && (self.has_tray || self.login_window) {
+            widgets::divider(ui);
+            let mut on = self.login_window && !self.stop_on_close;
+            let hint = (!self.has_tray).then_some("No system tray is running.");
+            if ui
+                .add_enabled_ui(can_start && (self.has_tray || on), |ui| {
+                    widgets::switch_row(ui, "Open in tray at login", hint, &mut on)
+                })
+                .inner
+                .changed()
+            {
+                match client::set_login_window(on) {
+                    Ok(()) => self.login_window = on,
+                    Err(e) => self.toast_error(format!("Could not change login autostart: {e}")),
+                }
+            }
+        }
+    }
+
+    fn diagnostics_section(&mut self, ui: &mut Ui, st: &Status) {
+        settings_group(ui, "Diagnostics");
+        let running = matches!(st.capture, CaptureState::Running(_));
+        let summary = if running {
+            format!(
+                "Estimated latency: {:.1} ms",
+                st.diagnostics.estimated_latency_ms()
+            )
+        } else {
+            self.state(&theme::current(ui.ctx())).1.to_owned()
+        };
+        row(ui, "Audio service", Some(&summary), |ui| {
+            if ui.add(widgets::danger(ui, "Stop service")).clicked() {
+                self.send(Request::Shutdown);
+            }
+        });
+        ui.collapsing("Audio details", |ui| {
             let d = &st.diagnostics;
             let ms = |f: u32| f as f32 * 1000.0 / d.sample_rate.max(1) as f32;
             let capture_rate = if d.capture_sample_rate > 0 {
@@ -1342,27 +1392,33 @@ impl App {
                 (
                     "Effect latency",
                     format!(
-                        "{:.1} ms · {} fr",
+                        "{:.1} ms ({} frames)",
                         ms(d.chain_latency_frames),
                         d.chain_latency_frames
                     ),
                 ),
                 (
                     "Capture quantum",
-                    format!("{:.1} ms · {} fr", ms(d.capture_quantum), d.capture_quantum),
+                    format!(
+                        "{:.1} ms ({} frames)",
+                        ms(d.capture_quantum),
+                        d.capture_quantum
+                    ),
                 ),
                 ("Capture rate", capture_rate),
-                ("Output quantum", format!("{} fr", d.playback_quantum)),
-                ("Queued output", format!("{} fr", d.ring_fill_frames)),
-                ("Underruns", format!("{} fr", d.underrun_frames)),
-                ("Overruns", format!("{} fr", d.overrun_frames)),
+                ("Output quantum", format!("{} frames", d.playback_quantum)),
+                ("Queued output", format!("{} frames", d.ring_fill_frames)),
+                ("Underruns", format!("{} frames", d.underrun_frames)),
+                ("Overruns", format!("{} frames", d.overrun_frames)),
                 (
                     "Latency corrections",
-                    format!("{} fr skipped", d.skipped_frames),
+                    format!("{} frames skipped", d.skipped_frames),
                 ),
                 ("Processed blocks", d.processed_blocks.to_string()),
                 ("Service version", st.version.clone()),
             ];
+            // The running service already shows estimated latency above.
+            let items = &items[usize::from(running)..];
             let col = (ui.available_width() - 24.0) / 2.0;
             egui::Grid::new("diag")
                 .num_columns(2)
@@ -1388,8 +1444,8 @@ impl App {
         let st = self.update_state.clone();
         let phase = st.phase.clone();
         let busy = phase.blocks_check();
-        section(ui, "Updates");
-        card(ui, |ui| {
+        widgets::divider(ui);
+        ui.scope(|ui| {
             let status = if phase == update::Phase::Checking {
                 "Checking for updates...".to_string()
             } else {
@@ -1487,17 +1543,10 @@ impl App {
     fn automatic_updates(&mut self, ui: &mut Ui) {
         widgets::divider(ui);
         let mut on = self.settings.updates.check_automatically;
-        row(
-            ui,
-            "Check automatically",
-            Some("Looks for a new version while Otozane is running"),
-            |ui| {
-                if widgets::switch(ui, &mut on).changed() {
-                    self.settings.updates.check_automatically = on;
-                    self.save_update_prefs();
-                }
-            },
-        );
+        if widgets::switch_row(ui, "Check for updates automatically", None, &mut on).changed() {
+            self.settings.updates.check_automatically = on;
+            self.save_update_prefs();
+        }
         if self.settings.updates.check_automatically {
             widgets::divider(ui);
             let mut interval = self.settings.updates.interval;
@@ -1586,6 +1635,12 @@ fn format_rate_khz(hz: u32) -> String {
     } else {
         format!("{hz} Hz")
     }
+}
+
+fn settings_group(ui: &mut Ui, label: &str) {
+    ui.add_space(16.0);
+    ui.label(widgets::medium(label).size(17.0));
+    ui.add_space(2.0);
 }
 
 fn device_label(st: &Status, name: Option<&str>) -> String {
@@ -1693,7 +1748,9 @@ impl eframe::App for App {
                                         Page::Overview => self.overview(ui),
                                         Page::Effects => effects::page(self, ui),
                                         Page::Profiles => self.profiles_page(ui),
-                                        Page::Settings => self.settings_page(ui),
+                                        Page::Settings => {
+                                            ui.scope(|ui| self.settings_page(ui));
+                                        }
                                     },
                                 }
                             });
@@ -1917,7 +1974,7 @@ mod tests {
 
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                app.updates_section(ui);
+                app.settings_page(ui);
                 // Even if Action::Update is ever constructed, UI renders manual fallback only.
                 let gated = update::Release {
                     id: 2,
@@ -1941,6 +1998,10 @@ mod tests {
             .collect();
         let joined = rendered.join("\n");
         for expected in [
+            "Connecting to the audio service",
+            "Start processing at login",
+            "Theme",
+            "GitHub repository",
             "Version 0.6.0 is available",
             "Fixed audio routing.",
             "Download the latest DMG from the GitHub release page.",

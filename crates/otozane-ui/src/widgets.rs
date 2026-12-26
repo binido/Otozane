@@ -277,11 +277,46 @@ fn checked_label(label: &str) -> RichText {
 pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
     let size = Vec2::new(52.0, 32.0);
     let (rect, mut resp) = ui.allocate_exact_size(size, Sense::click());
+    switch_response(ui, rect, &mut resp, on, "");
+    resp
+}
+
+/// Use one focus target for both the label and the switch.
+pub fn switch_row(ui: &mut Ui, title: &str, hint: Option<&str>, on: &mut bool) -> Response {
+    let mut track = egui::Rect::NOTHING;
+    let bounds = ui
+        .scope(|ui| {
+            row(ui, title, hint, |ui| {
+                track = ui
+                    .allocate_exact_size(Vec2::new(52.0, 32.0), Sense::hover())
+                    .0;
+            });
+        })
+        .response
+        .rect;
+    let mut resp = ui.interact(
+        bounds,
+        ui.make_persistent_id(("switch", title)),
+        Sense::click(),
+    );
+    switch_response(ui, track, &mut resp, on, title);
+    if resp.has_focus() {
+        ui.painter().rect_stroke(
+            bounds,
+            6.0,
+            ui.visuals().selection.stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    resp
+}
+
+fn switch_response(ui: &Ui, rect: egui::Rect, resp: &mut Response, on: &mut bool, label: &str) {
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
-    resp.widget_info(|| WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, ""));
+    resp.widget_info(|| WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, label));
     if ui.is_rect_visible(rect) {
         let p = theme::current(ui.ctx());
         let t = ui.ctx().animate_bool_responsive(resp.id, *on);
@@ -316,7 +351,6 @@ pub fn switch(ui: &mut Ui, on: &mut bool) -> Response {
         }
         painter.circle_filled(c, r, lerp_color(p.outline, p.on_accent, t));
     }
-    resp
 }
 
 /// M3 slider: rounded track, primary active part and a round primary handle.
@@ -455,6 +489,56 @@ pub fn dot(ui: &mut Ui, color: Color32, r: f32) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn switch_row_has_one_target_and_respects_disabled_state() {
+        use egui::{Event, Modifiers, PointerButton, RawInput, pos2};
+        let ctx = egui::Context::default();
+        let mut on = false;
+        let mut frame = |events, enabled| {
+            let mut output = ctx.run_ui(
+                RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(400.0);
+                    ui.add_enabled_ui(enabled, |ui| {
+                        super::switch_row(ui, "Start processing at login", None, &mut on);
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            on
+        };
+        frame(vec![], true);
+        let mut click = |x, enabled| {
+            let pos = pos2(x, 18.0);
+            let button = |pressed| Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            };
+            frame(vec![Event::PointerMoved(pos), button(true)], enabled);
+            frame(vec![button(false)], enabled)
+        };
+        assert!(click(20.0, true));
+        assert!(!click(250.0, true));
+        assert!(click(375.0, true));
+        assert!(click(20.0, false));
+
+        let key = |key| Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Modifiers::NONE,
+        };
+        frame(vec![], true);
+        frame(vec![key(egui::Key::Tab)], true);
+        assert!(!frame(vec![key(egui::Key::Space)], true));
+    }
+
     #[test]
     fn meter_scale() {
         assert_eq!(super::meter_pos(1.0), 1.0);
