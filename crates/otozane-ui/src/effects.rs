@@ -102,9 +102,12 @@ pub fn page(app: &mut App, ui: &mut Ui) {
             });
         });
     });
-    if let Some(a) = browser(app, ui) {
-        app_action(app, a);
-        app.browser = None;
+    if app.browser.is_some() {
+        if let Some(a) = browser(app, ui) {
+            app_action(app, a);
+            app.browser = None;
+        }
+        return;
     }
 
     if app.chain.is_empty() {
@@ -354,111 +357,169 @@ fn browser(app: &mut App, ui: &mut Ui) -> Option<Action> {
     let p = theme::current(ui.ctx());
     let mut action = None;
     let mut close = false;
-    widgets::card(ui, |ui| {
-        ui.horizontal(|ui| {
-            // Buttons first, right to left, so the field takes exactly the width left over.
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if ui
-                    .button(icon(icons::X, 15.0))
-                    .on_hover_text("Close")
-                    .clicked()
-                {
-                    close = true;
-                }
-                let scanning = app.plugins.scanning;
-                let label = if scanning { "Scanning..." } else { "Rescan" };
-                if ui
-                    .add_enabled(
-                        !scanning,
-                        egui::Button::new(icon_text(icons::REFRESH_CW, label)),
-                    )
-                    .on_hover_text(app.plugins.dirs.join("\n"))
-                    .clicked()
-                {
-                    app.send(Request::ScanPlugins);
-                }
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.label(icon(icons::SEARCH, 16.0).color(p.text_weak));
-                    ui.add(
-                        egui::TextEdit::singleline(&mut query)
-                            .hint_text("Search plugins by name, vendor or category")
-                            .desired_width(f32::INFINITY),
-                    );
-                });
-            });
-        });
-        ui.add_space(6.0);
-        let q = query.to_lowercase();
-        let matches: Vec<_> = app
-            .plugins
-            .plugins
-            .iter()
-            .filter(|i| {
-                q.split_whitespace().all(|w| {
-                    i.plugin.name.to_lowercase().contains(w)
-                        || i.plugin.vendor.to_lowercase().contains(w)
-                        || i.category.to_lowercase().contains(w)
-                })
-            })
-            .collect();
-        if app.plugins.plugins.is_empty() {
-            ui.label(
-                RichText::new(if app.plugins.scanning {
-                    "Looking for plugins..."
-                } else if cfg!(target_os = "macos") {
-                    "No plugins found. Install Audio Unit plugins (~/Library/Audio/Plug-Ins/Components), VST3 plugins (~/Library/Audio/Plug-Ins/VST3), CLAP plugins (~/Library/Audio/Plug-Ins/CLAP), LV2 plugins (~/Library/Audio/Plug-Ins/LV2), LADSPA plugins (~/.ladspa or LADSPA_PATH), or JSFX scripts (~/Library/Application Support/REAPER/Effects) and press Rescan."
-                } else {
-                    "No plugins found. Install VST3 plugins (e.g. lsp-plugins-vst3), CLAP plugins (~/.clap), LV2 plugins (~/.lv2), LADSPA plugins (~/.ladspa or LADSPA_PATH), or JSFX scripts (~/.config/REAPER/Effects) and press Rescan."
-                })
-                .weak(),
-            );
-        }
-        egui::ScrollArea::vertical()
-            .max_height(320.0)
-            .show(ui, |ui| {
-                for (k, info) in matches.into_iter().enumerate() {
-                    if k > 0 {
-                        ui.separator();
-                    }
-                    // Vendor and category are often empty, VST3 joins subcategories with "|".
-                    let category = info.category.replace('|', ", ");
-                    let details = [
-                        info.plugin.vendor.as_str(),
-                        info.plugin.format.name(),
-                        &category,
-                    ]
-                    .into_iter()
-                    .filter(|s| !s.is_empty())
-                    .collect::<Vec<_>>()
-                    .join(" \u{b7} ");
-                    ui.horizontal(|ui| {
-                        ui.vertical(|ui| {
-                            ui.label(&info.plugin.name);
-                            ui.label(RichText::new(details).small().weak());
-                        });
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.button(icon_text(icons::PLUS, "Add")).clicked() {
-                                action = Some(Action::AddPlugin(info.plugin.clone()));
-                            }
-                        });
-                    });
-                }
-            });
-        if !app.plugins.errors.is_empty() {
-            egui::CollapsingHeader::new(
-                RichText::new(format!(
-                    "{} files could not be loaded",
-                    app.plugins.errors.len()
-                ))
-                .color(p.text_weak),
+    widgets::section_with(ui, "Plugins", |ui| {
+        close = widgets::link(ui, "Back to chain").clicked();
+    });
+    ui.horizontal(|ui| {
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui
+                .add_enabled(
+                    !app.plugins.scanning,
+                    egui::Button::new(icon_text(icons::REFRESH_CW, "Rescan"))
+                        .min_size(egui::vec2(0.0, 36.0)),
+                )
+                .on_hover_text(app.plugins.dirs.join("\n"))
+                .clicked()
+            {
+                app.send(Request::ScanPlugins);
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut query)
+                    .hint_text("Search plugins")
+                    .min_size(egui::vec2(0.0, 36.0))
+                    .desired_width(f32::INFINITY),
             )
-            .show(ui, |ui| {
-                for (path, why) in &app.plugins.errors {
-                    ui.label(RichText::new(format!("{path}: {why}")).small());
-                }
-            });
+            .on_hover_text("Search by name, vendor or category");
+        });
+    });
+    ui.add_space(6.0);
+    let q = query.to_lowercase();
+    let matches: Vec<_> = app
+        .plugins
+        .plugins
+        .iter()
+        .filter(|i| {
+            q.split_whitespace().all(|w| {
+                i.plugin.name.to_lowercase().contains(w)
+                    || i.plugin.vendor.to_lowercase().contains(w)
+                    || i.category.to_lowercase().contains(w)
+            })
+        })
+        .collect();
+    // Keep scan status in its own line so results stay put during a rescan.
+    ui.horizontal(|ui| {
+        if app.plugins.scanning {
+            ui.add(egui::Spinner::new().size(16.0));
+            ui.label(RichText::new("Scanning plugins…").weak());
+        } else {
+            ui.label(RichText::new("Search results").weak());
         }
     });
+    widgets::divider(ui);
+    // The page itself scrolls, so measure the remaining visible space.
+    let results_height = (ui.clip_rect().bottom() - ui.next_widget_position().y - 8.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt("plugin-browser-results")
+        .max_height(results_height)
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 4.0;
+            if !app.plugins.errors.is_empty() {
+                ui.add_space(8.0);
+                egui::CollapsingHeader::new(
+                    RichText::new("Some plugins could not be scanned").color(p.error),
+                )
+                .show(ui, |ui| {
+                    for (path, reason) in &app.plugins.errors {
+                        ui.label(RichText::new(path).small());
+                        ui.label(RichText::new(reason).small().weak());
+                        ui.add_space(6.0);
+                    }
+                });
+                widgets::divider(ui);
+            }
+            if !app.plugins.scanning && matches.is_empty() {
+                ui.add_space(12.0);
+                if app.plugins.plugins.is_empty() {
+                    ui.label(widgets::medium("No plugins found"));
+                    if app.plugins.errors.is_empty() {
+                        ui.label(RichText::new("Install a plugin, then select Rescan.").weak());
+                    }
+                } else {
+                    ui.label(widgets::medium("No matching plugins"));
+                    if widgets::link(ui, "Clear search").clicked() {
+                        query.clear();
+                    }
+                }
+                if app.plugins.plugins.is_empty() && !app.plugins.dirs.is_empty() {
+                    egui::CollapsingHeader::new("Plugin folders").show(ui, |ui| {
+                        for dir in &app.plugins.dirs {
+                            ui.label(dir);
+                        }
+                    });
+                }
+            }
+            for (k, info) in matches.into_iter().enumerate() {
+                if k > 0 {
+                    widgets::divider(ui);
+                }
+                let plugin = &info.plugin;
+                let bounds = ui
+                    .allocate_ui_with_layout(
+                        egui::vec2(ui.available_width(), 48.0),
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.add_space(8.0);
+                            ui.label(
+                                widgets::medium(icon_text(icons::PLUS, "Add")).color(p.accent),
+                            );
+                            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                ui.spacing_mut().item_spacing.y = 2.0;
+                                ui.add(egui::Label::new(widgets::medium(&plugin.name)).truncate());
+                                ui.spacing_mut().interact_size.y = 0.0;
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(plugin.format.name()).small().weak());
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(&plugin.vendor).small().weak(),
+                                        )
+                                        .truncate(),
+                                    );
+                                });
+                            });
+                        },
+                    )
+                    .response
+                    .rect;
+                let response = ui
+                    .interact(
+                        bounds,
+                        ui.make_persistent_id(("plugin-result", plugin)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(
+                        [
+                            &plugin.name,
+                            &plugin.vendor,
+                            &info.category.replace('|', ", "),
+                        ]
+                        .into_iter()
+                        .filter(|text| !text.is_empty())
+                        .map(String::as_str)
+                        .collect::<Vec<_>>()
+                        .join("\n"),
+                    );
+                response.widget_info(|| {
+                    egui::WidgetInfo::labeled(
+                        egui::Role::Button,
+                        ui.is_enabled(),
+                        format!("Add {}", plugin.name),
+                    )
+                });
+                if response.hovered() || response.has_focus() {
+                    ui.painter().rect_stroke(
+                        bounds,
+                        6.0,
+                        Stroke::new(1.0, p.text_weak),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+                if response.clicked() {
+                    action = Some(Action::AddPlugin(plugin.clone()));
+                }
+            }
+        });
     app.browser = (!close).then_some(query);
     action
 }
