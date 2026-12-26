@@ -84,7 +84,7 @@ pub(crate) fn snapshot_for_update(
             .get("Program")
             .is_some_and(|program| !correct_path(program))
     {
-        return Err("The LaunchAgent does not point to this Otozane app. In this copy of Otozane, turn Start with session off and back on under Settings → Background, then retry the update.".into());
+        return Err("The LaunchAgent does not point to this Otozane app. In this copy of Otozane, turn Start processing at login off and back on under Settings → Startup and closing, then retry the update.".into());
     }
     Ok(Some(snapshot.to_owned()))
 }
