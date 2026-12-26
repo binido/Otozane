@@ -40,17 +40,6 @@ pub(crate) fn heavy_tip() -> String {
     format!("Costs noticeably more CPU and adds about {ms:.0} ms of latency.")
 }
 
-/// Draws the AI badge, and the Heavy one next to it, with hover text.
-pub(crate) fn badges(ui: &mut Ui, ai: bool, heavy: bool) {
-    let p = theme::current(ui.ctx());
-    if ai {
-        widgets::badge(ui, "AI", p.accent, p.accent_soft).on_hover_text(AI_TIP);
-    }
-    if heavy {
-        widgets::badge(ui, "Heavy", p.text_weak, p.raised).on_hover_text(heavy_tip());
-    }
-}
-
 /// One parameter line: fixed-width label, then the control filling the rest,
 /// so sliders line up across all effect cards.
 fn param_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {

@@ -20,15 +20,6 @@ pub fn medium(text: impl Into<String>) -> RichText {
     RichText::new(text).family(FontFamily::Name(MEDIUM.into()))
 }
 
-/// Page title with an optional one-line description under it.
-pub fn heading(ui: &mut Ui, text: &str, subtitle: Option<&str>) {
-    ui.label(RichText::new(text).heading());
-    if let Some(s) = subtitle {
-        ui.label(RichText::new(s).weak());
-    }
-    ui.add_space(10.0);
-}
-
 /// Small uppercase label above a group of controls.
 pub fn section(ui: &mut Ui, text: &str) {
     section_with(ui, text, |_| {});
