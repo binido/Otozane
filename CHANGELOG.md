@@ -3,6 +3,37 @@
 Every release has a section here. The release workflow publishes the section
 for the tagged version as the GitHub release notes and fails if it is missing.
 
+## 0.10.0 - 2026-12-26
+
+### Changed
+
+- **Redesigned desktop interface.** Reorganized all four pages so everyday
+  controls stay immediately visible, including in compact `720 × 480` windows:
+  - **Overview** places input and output level meters first and stacks the
+    signal flow vertically on narrow widths.
+  - **Effects** simplifies the effect chain while keeping load warnings visible
+    and separates plugin browsing into a dedicated search panel with scanning,
+    empty, and error states.
+  - **Profiles** clearly identifies the active profile and distinguishes
+    automatic saving from **Save as new profile**.
+  - **Settings** puts microphone, channel format, and startup controls first,
+    makes full switch rows clickable with keyboard activation, and moves
+    detailed diagnostics under **Audio details**.
+
+### Fixed
+
+- **Faster LV2 discovery and Linux scanner cleanup.** Indexed LV2 metadata
+  parsing significantly speeds up scanning large plugin collections (such as
+  LSP and Calf), resolves symlinked bundle aliases and system-installed bundles
+  with external shared libraries on Linux, skips vocabulary-only LV2 bundles
+  instead of reporting errors, and terminates Linux scanner helper processes
+  when `otozaned` stops mid-scan.
+- **Preset profile saving order.** Applying a built-in preset now waits for the
+  new profile to save before updating the effect chain so changes do not land
+  in the previously active profile.
+
+**Full diff**: https://github.com/binido/Otozane/compare/v0.9.0...v0.10.0
+
 ## 0.9.0 - 2026-12-23
 
 ### New
