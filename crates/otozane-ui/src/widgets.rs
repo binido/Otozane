@@ -20,9 +20,10 @@ pub fn medium(text: impl Into<String>) -> RichText {
     RichText::new(text).family(FontFamily::Name(MEDIUM.into()))
 }
 
-/// Small uppercase label above a group of controls.
-pub fn section(ui: &mut Ui, text: &str) {
-    section_with(ui, text, |_| {});
+pub fn section(ui: &mut Ui, label: &str) {
+    ui.add_space(16.0);
+    ui.label(medium(label).size(17.0));
+    ui.add_space(2.0);
 }
 
 /// Section label with a control (usually a link-style button) on the right.
