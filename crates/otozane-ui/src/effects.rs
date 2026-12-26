@@ -51,20 +51,6 @@ pub(crate) fn badges(ui: &mut Ui, ai: bool, heavy: bool) {
     }
 }
 
-/// Size [`badges`] take, spacing included.
-pub(crate) fn badges_size(ui: &Ui, ai: bool, heavy: bool) -> egui::Vec2 {
-    let gap = ui.spacing().item_spacing.x;
-    let mut size = egui::Vec2::ZERO;
-    for text in [ai.then_some("AI"), heavy.then_some("Heavy")]
-        .into_iter()
-        .flatten()
-    {
-        let s = widgets::badge_size(ui, text);
-        size = egui::vec2(size.x + gap + s.x, size.y.max(s.y));
-    }
-    size
-}
-
 /// One parameter line: fixed-width label, then the control filling the rest,
 /// so sliders line up across all effect cards.
 fn param_row(ui: &mut Ui, label: &str, add: impl FnOnce(&mut Ui)) {
