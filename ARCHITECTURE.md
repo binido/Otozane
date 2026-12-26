@@ -269,7 +269,7 @@ error on its card.
 forwards requests; the render loop never blocks on IPC and never processes
 audio. Edits apply to a local copy immediately, and incoming status does not
 overwrite it for 500 ms after the last edit, so sliders stay responsive.
-**Stop processing when the window is closed** is stored in `config.toml`.
+**Stop processing on close** is stored in `config.toml`.
 It starts the service on window launch and sends `Shutdown` before exiting
 the UI process. It overrides both login-start settings. On macOS the service
 exits and the installed HAL driver continues to provide the input device.

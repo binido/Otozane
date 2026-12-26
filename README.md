@@ -57,7 +57,7 @@ Scope:
 
 | Area | Details |
 |---|---|
-| Virtual device | Apps record from **Otozane Microphone**. It stays available when processing stops through **Stop processing when the window is closed**. |
+| Virtual device | Apps record from **Otozane Microphone**. It stays available when processing stops through **Stop processing on close**. |
 | Input | Microphone selection. **Automatic** follows the system default microphone. A device that is unplugged and plugged back in is picked up again. |
 | Built-in effects | RNNoise noise suppression with optional voice-activity gate, Hush noise and background-speaker suppression, gain, noise gate, five-band parametric EQ, compressor, lookahead limiter. |
 | Effect chain | Reorderable. Parameters apply live. Bypass is click-free and a bypassed effect uses no CPU. |
@@ -108,17 +108,17 @@ Limitations:
     <td width="33%" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.png">
-        <img src="docs/screenshots/settings-light.png" width="100%" alt="Settings page: theme selector, start with session, open in tray at login, audio service control, microphone and format">
+        <img src="docs/screenshots/settings-light.png" width="100%" alt="Settings page showing microphone, channels, startup, theme and updates">
       </picture>
       <h4>Settings</h4>
-      Theme, autostart of the service and the tray app, microphone, audio format.
+      Microphone, channels, startup, theme, updates and audio diagnostics.
     </td>
   </tr>
 </table>
 
 ### Updates
 
-**Settings → Updates** shows the installed version and checks
+**Settings → Application** shows the installed version and checks
 [GitHub releases](https://github.com/binido/Otozane/releases/latest) on request
 or on the automatic schedule in `ui.toml`. A newer version shows its release
 notes, channel-specific update instructions, and an **Open release page**
@@ -133,7 +133,7 @@ authenticity.
 
 | Install | Release asset | Manual update |
 | --- | --- | --- |
-| macOS app in Applications | `otozane-vX-macos-arm64.dmg` | Stop the audio service (**Settings → Background → Audio service → Stop**), quit Otozane, download the latest DMG from the release page, replace `Otozane.app` in **Applications**, reopen Otozane, and start the audio service so the new `otozaned` runs. If the virtual microphone driver changed, **Settings → Virtual microphone** prompts to reinstall it. |
+| macOS app in Applications | `otozane-vX-macos-arm64.dmg` | Stop the audio service (**Settings → Diagnostics → Stop service**), quit Otozane, download the latest DMG from the release page, replace `Otozane.app` in **Applications**, reopen Otozane, and start the audio service so the new `otozaned` runs. If the virtual microphone driver changed, **Settings → Audio → Virtual microphone** prompts to reinstall it. |
 | Debian/Ubuntu package | `otozane_X-1_<arch>.deb` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download the `.deb` from the release page, install with `sudo apt install ./otozane_X-1_<arch>.deb`, then start Otozane and start the audio service afterward. |
 | Fedora/openSUSE package | `otozane-X-1.<arch>.rpm` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download the `.rpm` from the release page, install with `sudo dnf install ./otozane-X-1.<arch>.rpm` or `sudo zypper install ./otozane-X-1.<arch>.rpm`, then start Otozane and start the audio service afterward. |
 | Tarball in a prefix, `~/.local` by default | `otozane-vX-linux-<arch>.tar.gz` | Stop the audio service (`systemctl --user stop otozane.service` or ensure `otozaned` has exited), download and extract the `.tar.gz`, enter the extracted directory, run `./install.sh` (with `--prefix` if non-default), then start Otozane and start the audio service afterward. Failed `install.sh` swaps roll back to the previous version. |
@@ -228,7 +228,7 @@ so Gatekeeper prompts on first launch and updates are manual through the
    enable Otozane in **System Settings → Privacy & Security → Microphone** and
    restart the audio service.
 4. Click **Install** next to "Otozane Microphone is not installed" on the
-   **Overview** page (or **Install** in **Settings → Virtual microphone**) and
+   **Overview** page (or **Install** in **Settings → Audio → Virtual microphone**) and
    enter the administrator password. This installs the Core Audio HAL driver to
    `/Library/Audio/Plug-Ins/HAL/Otozane.driver` and restarts `coreaudiod`, so
    all system sound pauses for a moment.
@@ -236,9 +236,9 @@ so Gatekeeper prompts on first launch and updates are manual through the
 
 #### Virtual microphone driver reinstall and recovery
 
-**Settings → Virtual microphone** installs, reinstalls, or removes the
+**Settings → Audio → Virtual microphone** installs, reinstalls, or removes the
 `Otozane.driver` bundle. When an upgraded `Otozane.app` ships a different
-driver build, **Settings → Virtual microphone** shows
+driver build, **Settings → Audio → Virtual microphone** shows
 `Installed from another release. Reinstall it to match Otozane` and offers
 **Reinstall**.
 
@@ -251,18 +251,18 @@ swapping or the `coreaudiod` restart fails, Otozane attempts to restore the
 previous driver automatically; if restoring the backup also fails,
 `Otozane.driver` may be absent from `/Library/Audio/Plug-Ins/HAL/`, and Otozane
 keeps the backup on disk and reports its path so you can either retry
-**Install** in **Settings → Virtual microphone** or move the reported backup
+**Install** in **Settings → Audio → Virtual microphone** or move the reported backup
 back to `/Library/Audio/Plug-Ins/HAL/Otozane.driver` and run
 `sudo killall coreaudiod`. Failures appear both as a notification and inline in
-**Settings → Virtual microphone** (cancelling the password dialog reports
+**Settings → Audio → Virtual microphone** (cancelling the password dialog reports
 `Cancelled` without keeping an error banner).
 
 #### Manual updates
 
-In-app installation is disabled in Otozane 1.0. When **Settings → Updates**
+In-app installation is disabled in Otozane 1.0. When **Settings → Application**
 reports a new version, use **Open release page** and upgrade manually:
 
-1. Stop the audio service from **Settings → Background → Audio service → Stop**,
+1. Stop the audio service from **Settings → Diagnostics → Stop service**,
    then quit Otozane.
 2. Download the new `otozane-v<version>-macos-arm64.dmg` from the GitHub
    release page. You can optionally check `SHA256SUMS` to verify download
@@ -275,7 +275,7 @@ reports a new version, use **Open release page** and upgrade manually:
    prompts, and re-allow microphone access if prompted.
 5. Start the audio service (**Start service** on **Overview** if it does not
    start automatically) so the updated `otozaned` runs.
-6. Check **Settings → Virtual microphone** and click **Reinstall** if it
+6. Check **Settings → Audio → Virtual microphone** and click **Reinstall** if it
    reports that the installed driver is from another release.
 
 Differences from Linux:
@@ -288,7 +288,7 @@ Differences from Linux:
   like), even when one is the system default input.
 - Devices running at other rates (Bluetooth headsets at 16 kHz, outputs at
   44.1 kHz) are resampled to and from 48 kHz.
-- **Settings → Start with session** installs a launchd agent,
+- **Settings → Startup and closing → Start processing at login** installs a launchd agent,
   `~/Library/LaunchAgents/io.github.binido.otozane.plist`, pointing at the
   service inside `Otozane.app`. After moving the app, turn the option off and on again.
 - The window uses the system frame. A microphone icon in the menu bar shows the
@@ -302,10 +302,10 @@ Differences from Linux:
 
 Both options are off by default.
 
-- **Settings → Start with session** writes `~/.config/systemd/user/otozane.service`
+- **Settings → Startup and closing → Start processing at login** writes `~/.config/systemd/user/otozane.service`
   pointing at the `otozaned` binary next to the app, and enables it. After moving
   the binaries, turn the option off and on again.
-- **Settings → Open in tray at login** writes `~/.config/autostart/otozane.desktop`,
+- **Settings → Startup and closing → Open in tray at login** writes `~/.config/autostart/otozane.desktop`,
   which starts the app with `--hidden` (tray only, no window). Available only
   while a tray host is running.
 
@@ -324,9 +324,9 @@ systemctl --user enable --now otozane
 By default, closing the window hides it when a tray host is available. The service
 continues to run.
 
-### Stop processing when the window is closed
+### Stop processing on close
 
-Turn on **Settings → Background → Stop processing when the window is closed**
+Turn on **Settings → Startup and closing → Stop processing on close**
 to start audio processing when you open Otozane and stop it when you close the
 window. The window and its tray or menu bar icon exit. **Otozane Microphone**
 remains selected in recording apps and outputs silence until you reopen Otozane.

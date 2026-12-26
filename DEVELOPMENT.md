@@ -71,12 +71,12 @@ failing closed on `stage()` and `Staged::restart()`:
 
 - `detect()` checks whether Otozane is running from a writable `Otozane.app`
   outside `/AppTranslocation/`, returning a contextual reason for **Settings →
-  Updates** otherwise.
+  Application** otherwise.
 - `asset_name(version)` returns `otozane-vX.Y.Z-macos-arm64.dmg` and reports an
   unsupported-architecture message on Intel Macs.
 - `driver_state()` compares the `Contents/MacOS/Otozane` executable bytes of the
   virtual microphone driver in the bundle with `/Library/Audio/Plug-Ins/HAL/Otozane.driver`.
-  `needs_reinstall` tells **Settings → Virtual microphone** to offer a reinstall
+  `needs_reinstall` tells **Settings → Audio → Virtual microphone** to offer a reinstall
   after a manual upgrade.
 - `stage()` and `Staged::restart()` fail closed with an error directing the
   user to download the latest DMG from the GitHub release page and replace
@@ -138,8 +138,8 @@ during install and reinstall:
 4. **UI reporting:** While running, `crates/otozane-ui/src/app.rs` disables the
    **Install** / **Reinstall** / **Remove** buttons and shows
    `Updating Otozane Microphone...`. Non-cancel failures appear both as a toast
-   (`Virtual microphone: <error>`) and inline in the **Settings → Virtual
-   microphone** card until the next attempt or success; cancelling the password
+   (`Virtual microphone: <error>`) and inline in the **Settings → Audio → Virtual
+   microphone** section until the next attempt or success; cancelling the password
    dialog (`-128`) reports `Cancelled` as a toast only.
 
 ### Clean Mac checklist
@@ -152,10 +152,10 @@ Silicon macOS 26+ host before a release can be called ready:
   into `/Applications`, attempt to open it once and approve it via
   **System Settings → Privacy & Security → Open Anyway**, click **Start service**
   on **Overview**, grant microphone permission when prompted, install the HAL
-  driver from **Overview** or **Settings → Virtual microphone**, and confirm
+  driver from **Overview** or **Settings → Audio → Virtual microphone**, and confirm
   **Otozane Microphone** records live audio.
 - **Manual update check:** Install an older release in `/Applications`, confirm
-  **Settings → Updates** shows the newer version, release notes, and **Open
+  **Settings → Application** shows the newer version, release notes, and **Open
   release page** (with no in-app install button).
 - **Manual upgrade and 0.6.1 profile rehearsal:** Stop the audio service, quit
   Otozane, replace `/Applications/Otozane.app` from the new DMG, reopen
@@ -172,14 +172,14 @@ Silicon macOS 26+ host before a release can be called ready:
   profiles load and save cleanly without touching live user settings.
 - **Driver reinstall and failure visibility:** With a driver from an older
   release installed, upgrade manually to a release with a changed driver, check
-  that **Settings → Virtual microphone** shows
+  that **Settings → Audio → Virtual microphone** shows
   `Installed from another release. Reinstall it to match Otozane`, verify
   cancelling the password prompt leaves the previous driver working, then
   complete **Reinstall** and verify **Otozane Microphone** works afterward.
 - **App Translocation and read-only folder:** Open Otozane from `Downloads`
   (App Translocation) and from a read-only folder; confirm **Settings →
-  Updates** shows the contextual reason and **Open release page**.
-- **Login start:** With **Start with session** on, check that the launchd agent
+  Application** shows the contextual reason and **Open release page**.
+- **Login start:** With **Start processing at login** on, check that the launchd agent
   starts the service from the replaced bundle. With it off, the new app still
   opens and **Start service** works.
 

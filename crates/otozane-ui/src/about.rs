@@ -1,6 +1,6 @@
 //! About Otozane settings section: build metadata and the project repository.
 
-use crate::widgets::{self, card, row, section_with};
+use crate::widgets;
 use egui::Ui;
 use std::io;
 use std::process::{Command, Stdio};
@@ -8,27 +8,13 @@ use std::process::{Command, Stdio};
 const REPOSITORY: &str = "https://github.com/binido/Otozane";
 const CREATOR: &str = "Binido";
 
-/// Shows the build version, license, creator and a link to the repository.
-/// Returns whether the repository link was clicked.
 pub fn section(ui: &mut Ui) -> bool {
-    let mut clicked = false;
-    section_with(ui, "About Otozane", |ui| {
-        clicked = widgets::link(ui, "GitHub repository").clicked();
-    });
-    card(ui, |ui| {
-        row(ui, "Version", None, |ui| {
-            ui.label(widgets::medium(env!("CARGO_PKG_VERSION")));
-        });
-        widgets::divider(ui);
-        row(ui, "License", None, |ui| {
-            ui.label(widgets::medium(env!("CARGO_PKG_LICENSE")));
-        });
-        widgets::divider(ui);
-        row(ui, "Created by", None, |ui| {
-            ui.label(widgets::medium(CREATOR));
-        });
-    });
-    clicked
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(format!("Otozane by {CREATOR}")).weak());
+        ui.label(egui::RichText::new(format!("{} license", env!("CARGO_PKG_LICENSE"))).weak());
+        widgets::link(ui, "GitHub repository").clicked()
+    })
+    .inner
 }
 
 /// Opens the repository in the default browser on a background thread.
