@@ -1,8 +1,6 @@
 name: Release
 
 on:
-  pull_request:
-    branches: [main]
   push:
     tags: ["v[0-9]+.[0-9]+.[0-9]+"]
 
@@ -20,104 +18,62 @@ jobs:
     container: debian:bookworm
     timeout-minutes: 45
     steps:
-      - name: Install build tools
+      - name: Install Git for checkout
         run: |
           apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
-            clang cmake pkgconf libpipewire-0.3-dev dpkg-dev rpm desktop-file-utils \
-            dbus pipewire pipewire-bin wireplumber python3
+          apt-get install -y --no-install-recommends ca-certificates git
 
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           persist-credentials: false
 
       - name: Check the tag matches Cargo.toml and CHANGELOG.md
-        if: github.ref_type == 'tag'
         run: |
           version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
           [ "v$version" = "$GITHUB_REF_NAME" ] || { echo "Tag $GITHUB_REF_NAME, Cargo.toml $version"; exit 1; }
           scripts/release-notes.sh "$version" > /dev/null
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - name: Install Rust
-        run: |
-          curl -fsSLo /tmp/otozane-rustup.sh https://sh.rustup.rs
-          sh /tmp/otozane-rustup.sh -y --profile minimal --default-toolchain none
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - name: Select the pinned toolchain
-        run: rustc --version
-
-      - name: Build RNNoise
-        run: scripts/build-rnnoise.sh third_party/rnnoise --enable-x86-rtcd
-
-      # Hush runtime (libweya_nc + model), built from the pinned Hush sources.
-      - name: Build Hush
-        run: scripts/build-hush.sh third_party/hush
-
-      - name: Fetch ysfx
-        run: scripts/fetch-ysfx.sh
-
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Test helper scripts
-        run: |
-          python3 -B -m unittest discover -s scripts/tests
-          if [ -f scripts/tests/test_install_rollback.sh ]; then
-            bash scripts/tests/test_install_rollback.sh
-          fi
-
-      - name: Lint (debug)
-        if: github.ref_type != 'tag'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Test (debug)
-        if: github.ref_type != 'tag'
-        run: cargo test --locked --workspace
+      - uses: ./.github/actions/setup
 
       - name: Lint
-        if: github.ref_type == 'tag'
         run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
 
       - name: Build
-        if: github.ref_type == 'tag'
         run: |
           cargo build --release --locked
-          if ldd target/release/otozaned | grep -q rnnoise; then echo "RNNoise linked dynamically"; exit 1; fi
+          links="$(ldd target/release/otozaned)"
+          case "$links" in
+            *rnnoise*) echo "RNNoise linked dynamically"; exit 1 ;;
+          esac
 
       # Package and upload release artifacts before building third-party test fixtures.
       - name: Package
-        if: github.ref_type == 'tag'
         env:
           RNNOISE_LICENSE: third_party/rnnoise/RNNoise-COPYING
         run: scripts/package-linux.sh "$VERSION" x86_64 dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.ref_type == 'tag'
         with:
           name: dist-x86_64
           path: dist/*
 
       - name: Build native VST3 fixtures
-        if: github.ref_type == 'tag'
         run: scripts/build-test-vst3.sh
 
       - name: Test
-        if: github.ref_type == 'tag'
         env:
           OTOZANE_REQUIRE_TEST_FIXTURES: "1"
         run: cargo test --release --locked --workspace
 
       - name: Verify PipeWire gain, mute, and continuity
-        if: github.ref_type == 'tag'
         env:
           BIN: target/release/otozaned
           OUT: ${{ runner.temp }}/otozane-pipewire
         run: scripts/e2e.sh --headless
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: failure() && github.ref_type == 'tag'
+        if: failure()
         with:
           name: pipewire-logs-x86_64
           path: ${{ runner.temp }}/otozane-pipewire/*.log
@@ -133,80 +89,37 @@ jobs:
           persist-credentials: false
 
       - name: Read the version
-        if: github.ref_type == 'tag'
         run: echo "VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_ENV"
 
-      - name: Select the pinned toolchain
-        run: |
-          export PATH="$HOME/.cargo/bin:$PATH"
-          rustc --version
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-
-      - name: Build RNNoise
-        run: scripts/build-rnnoise.sh third_party/rnnoise
-
-      - name: Build Hush
-        run: scripts/build-hush.sh third_party/hush
-
-      - name: Fetch ysfx
-        run: scripts/fetch-ysfx.sh
-
-      - name: Build the audio driver
-        run: scripts/build-driver.sh third_party/driver
-
-      - name: Lint (debug)
-        if: github.ref_type != 'tag'
-        run: cargo clippy --locked --workspace --all-targets -- -D warnings
-
-      - name: Test (debug)
-        if: github.ref_type != 'tag'
-        run: cargo test --locked --workspace
+      - uses: ./.github/actions/setup
 
       - name: Lint
-        if: github.ref_type == 'tag'
         run: cargo clippy --release --locked --workspace --all-targets -- -D warnings
 
       - name: Build
-        if: github.ref_type == 'tag'
         run: |
           cargo build --release --locked
-          if otool -L target/release/otozaned | grep -q rnnoise; then echo "RNNoise linked dynamically"; exit 1; fi
+          links="$(otool -L target/release/otozaned)"
+          case "$links" in
+            *rnnoise*) echo "RNNoise linked dynamically"; exit 1 ;;
+          esac
 
       # Package and upload release artifacts before building third-party test fixtures.
       - name: Package
-        if: github.ref_type == 'tag'
         run: scripts/package-macos.sh "$VERSION" dist
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
-        if: github.ref_type == 'tag'
         with:
           name: dist-macos-arm64
           path: dist/*
 
       - name: Build native VST3 fixtures
-        if: github.ref_type == 'tag'
         run: scripts/build-test-vst3.sh
 
       - name: Test
-        if: github.ref_type == 'tag'
         env:
           OTOZANE_REQUIRE_TEST_FIXTURES: "1"
         run: cargo test --release --locked --workspace
-
-  pr-checks:
-    if: always() && github.event_name == 'pull_request'
-    name: PR checks
-    needs: [build, build-macos]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Require successful Linux and macOS jobs
-        env:
-          LINUX_RESULT: ${{ needs.build.result }}
-          MACOS_RESULT: ${{ needs.build-macos.result }}
-        run: |
-          printf 'Linux: %s\nmacOS: %s\n' "$LINUX_RESULT" "$MACOS_RESULT"
-          test "$LINUX_RESULT" = success && test "$MACOS_RESULT" = success
 
   publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'

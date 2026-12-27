@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+
+jobs:
+  linux:
+    # Required by the protect main ruleset.
+    name: PR checks
+    runs-on: ubuntu-24.04
+    # Debian 12 sets the floor: glibc 2.36 and PipeWire 0.3.65.
+    container: debian:bookworm
+    timeout-minutes: 45
+    steps:
+      - name: Install Git for checkout
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends ca-certificates git
+
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+
+      - &debug
+        name: Lint and test
+        shell: bash
+        run: |
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+
+          # Keep only dependency builds for the cache saved after this job.
+          packages=()
+          for crate in crates/*; do packages+=(-p "${crate##*/}"); done
+          cargo clean --locked "${packages[@]}"
+
+  macos:
+    name: macOS arm64
+    runs-on: macos-26
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+
+      - *debug
