@@ -2,7 +2,7 @@
 
 ## Run from the repository root
 
-After [development setup](../../../../../DEVELOPMENT.md#setup), run
+After [development setup](../../../../../docs/development.md#setup), run
 `cargo test --locked -p otozane-service packaged_061_profiles` to parse the
 three two-slot profiles, check order, bypass, parameters and state lengths,
 and compare the UI's pretty TOML serialization with the captured text.
@@ -66,7 +66,7 @@ Trixie x86_64 under emulation also passed all 13 service unit tests.
 | LV2 | Otozane Test LV2 Gain | Linux → macOS → Linux | Pass |
 
 **Service transfer.** On each arm64 host, use a temporary config and socket
-and the [development setup](../../../../../DEVELOPMENT.md). Use a private
+and the [development setup](../../../../../docs/development.md). Use a private
 PipeWire session on Linux. Save AUDelay on macOS and a seven-slot chain
 on Linux using the fixtures above, including the [LV2 test bundle](../../../../otozane-plugins/tests/lv2_fixture.rs).
 Transfer the saved TOML without rewriting paths. Import, load, save as a

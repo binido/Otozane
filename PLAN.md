@@ -1,148 +1,62 @@
-# Otozane roadmap
+# Otozane Roadmap
+
+Current release: **`v0.10.0`**. This document tracks the remaining qualification work for **1.0.0** and items intentionally deferred past 1.0. For shipped history, see [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap to 1.0.0
 
-Otozane 1.0 is for processing a physical microphone and using the result in
-calls, recordings, and streams. The built-in effects, profiles, and virtual
-microphone in [0.6.1](https://github.com/binido/Otozane/releases/tag/v0.6.1)
-provide the baseline. Expanding the audio effect formats is part of 1.0.
-Work through the milestones below in order.
+Otozane 1.0 targets reliable real-time processing of a physical microphone for calls, recordings, and streams on **Linux (`x86_64`, PipeWire/WirePlumber)** and **macOS 26+ (Apple Silicon, Core Audio)**.
 
-### Completed baseline
+### 1. Plugin format expansion
 
-- [x] The maintainer confirmed two weeks of daily use and completed the device
-  and service recovery checks.
-- [x] The maintainer confirmed that the `Voice` preset and first-run
-  experience already work well.
-- [x] The maintainer reported good Hush performance during a five-hour gaming
-  session with friends. Keep Hush in the candidate smoke test if audio changes
-  affect it.
+| Format | Linux (`x86_64`) | macOS (Apple Silicon) | Status |
+| --- | --- | --- | --- |
+| VST3 | Shipped | Shipped (`v0.7.0`) | Qualified on both platforms ([#37](https://github.com/binido/Otozane/issues/37)) |
+| CLAP | Shipped (`v0.7.0`) | Shipped (`v0.7.0`) | Linux qualified; Apple Silicon desktop + live Core Audio recording pending ([#48](https://github.com/binido/Otozane/issues/48)) |
+| Audio Units (AUv2) | macOS only | Shipped (`v0.8.0`) | Qualified on Apple Silicon ([#41](https://github.com/binido/Otozane/issues/41)) |
+| LV2 | Shipped (`v0.8.0`) | Shipped (`v0.8.0`) | Linux qualified (incl. LSP & Calf optimizations in `v0.10.0`); Apple Silicon desktop + live Core Audio recording pending ([#48](https://github.com/binido/Otozane/issues/48)) |
+| LADSPA 1.1 | Shipped (`v0.9.0`) | Shipped (`v0.9.0`) | Linux qualified; Apple Silicon desktop + live Core Audio recording pending ([#48](https://github.com/binido/Otozane/issues/48)) |
+| JSFX | Shipped | Shipped | Linux qualified; independent effect + desktop/virtual-mic checks on Apple Silicon tracked in [#48](https://github.com/binido/Otozane/issues/48) |
+| VST2 | Excluded | Excluded | Closed by [docs/vst2-decision.md](docs/vst2-decision.md) |
 
-### 1. Expand plugin format support
+- [x] Implement native adapters and isolated scanner helpers for macOS VST3, cross-platform CLAP, macOS AUv2, cross-platform LV2, and cross-platform LADSPA 1.1.
+- [x] Resolve VST2 feasibility and document exclusion ([docs/vst2-decision.md](docs/vst2-decision.md)).
+- [ ] Complete remaining Apple Silicon desktop interaction and live Core Audio virtual-mic qualification for CLAP, LV2, LADSPA, and JSFX ([#48](https://github.com/binido/Otozane/issues/48), [docs/plugin-host-contract.md](docs/plugin-host-contract.md)).
 
-| Format | Linux | macOS (Apple Silicon) |
-| --- | --- | --- |
-| VST3 | Keep existing support | Add |
-| CLAP | Add | Add |
-| Audio Units (AU) | macOS format | Add |
-| LV2 | Add | Add |
-| LADSPA | Add | Add |
-| JSFX | Keep existing support | Keep existing support |
-| VST2 | Excluded from 1.0 | Excluded from 1.0 |
+### 2. Profile compatibility and unavailable plugins
 
-- [ ] Add macOS VST3 first, then CLAP on both platforms and AU on macOS. Add
-  LV2 and LADSPA for native binaries on each platform.
-- [x] Resolved VST2 distribution feasibility: VST2 is excluded from Otozane 1.0
-  and documented as a limitation. [VST2 decision](docs/vst2-decision.md),
-  [README limitation](README.md#features),
-  [Steinberg's VST2 host licensing statement](https://forums.steinberg.net/t/can-i-create-vst-2-support-for-host-application-vst-3-license/202012/4)
-- [ ] For each format and supported platform, verify discovery, mono and stereo
-  processing, parameter editing in Otozane, bypass, latency compensation where
-  applicable, and profile state restore using native test effects. Include a
-  third-party effect per format and record plugin versions in the test results.
-  A rejected plugin or a failed scan must leave the existing chain usable.
+- [x] Preserve missing, incompatible, or failed plugin slots (reference, parameters, opaque state, enabled flag) across edits, saves, exports, and imports (`v0.9.0`).
+- [x] Display unavailable plugin cards with format badge and diagnostic message while remaining effects keep processing (`v0.9.0`).
+- [x] Verify original `0.6.1` VST3 and JSFX profiles and cross-platform round trips across all six plugin formats ([`crates/otozane-service/tests/fixtures/profiles-v0.6.1/README.md`](crates/otozane-service/tests/fixtures/profiles-v0.6.1/README.md)).
 
-The target is real-time audio effects built for the operating system and CPU
-architecture. Check that available controls work in Otozane's effect cards.
-Instruments, MIDI, and bridges for other operating systems or CPU
-architectures stay outside this milestone. AAX stays outside 1.0 because
-Avid's public SDK is for building plugins for its hosts. [Avid AAX SDK](https://developer.avid.com/aax/)
+### 3. Repeatable installation, updates, and publication
 
-### 2. Check profile compatibility
-
-- [ ] Open existing VST3 and JSFX profiles from 0.6.1. For each supported
-  format, check a profile with a missing effect, including when imported on a
-  platform where the effect is unavailable. The card should show the problem,
-  sound should continue through the remaining chain, and saving should
-  preserve the missing effect's settings. Verify profile export and import
-  as well.
-
-Done when the remaining effects keep processing and the missing effect keeps
-its settings through save, export, and import.
-
-### 3. Make installation and publication repeatable
-
-- [ ] Keep the macOS DMG ad-hoc signed and document the first-launch,
-  microphone permission, and driver installation steps. Use the release page
-  for manual macOS updates. Exercise a failed driver reinstall and verify the
-  previous driver remains usable. [Audit, C-05](audit/REMEDIATION.md)
-- [ ] Keep version checks and release notes in the app. Enable installation
-  inside the app only on channels with independently authenticated packages or
-  a signed manifest verified by Otozane. Point other channels to the package
-  manager or release page. A failed download, verification, or install must
-  leave the current version usable. [Audit, C-22](audit/REMEDIATION.md)
-- [ ] Make publishing resumable after a partial upload. Publish only after
-  checking that all expected packages and their checksums are present.
-  [Release workflow](.github/workflows/release.yml)
-
-Done when the documented upgrade from 0.6.1 preserves profiles, failed upgrades
-leave a working installation, and rerunning a partial upload produces a
-complete release without manual asset repair.
+- [x] Disable unauthenticated in-app installation on all channels and enforce `Action::ReleasePage` with per-channel manual update instructions (`v0.7.0`, [docs/update-trust-matrix.md](docs/update-trust-matrix.md)).
+- [x] Add staging, `root:wheel` ownership, and automatic rollback to macOS HAL driver install/reinstall (`v0.7.0`).
+- [x] Add staging and automatic rollback to Linux tarball installs in `scripts/install.sh` (`v0.7.0`).
+- [x] Make GitHub release publication idempotent and checksum-verified via draft staging in `scripts/publish-release.py` and [`.github/workflows/release.yml`](.github/workflows/release.yml).
+- [x] Redesign desktop interface across Overview, Effects, Profiles, and Settings for compact `720 × 480` usability (`v0.10.0`).
 
 ### 4. Qualify the 1.0.0 release candidate
 
-- [ ] Build candidate packages with the release workflow's build and test steps.
-  Check clean installation and upgrade from 0.6.1 on PipeWire Linux and Apple
-  Silicon macOS, then record through the packaged virtual microphone in an
-  ordinary call or recording app.
-- [ ] Run the plugin format checks against the packaged candidate on each
-  supported platform and architecture. Document the verified formats and
-  any plugin-specific limits in the README.
-- [ ] Record the package, architecture, and result for each check. Fix any
-  reproducible loss of audio in normal use, unexpected unmute, lost profile
-  settings, or failure that leaves the installation unusable. Publish after
-  those checks pass and document any known platform limits.
+- [ ] Build release candidate packages via [`.github/workflows/release.yml`](.github/workflows/release.yml) and run the clean-host Linux `x86_64` and Apple Silicon macOS checklists ([docs/release-checklist.md](docs/release-checklist.md), [#58](https://github.com/binido/Otozane/issues/58), [#59](https://github.com/binido/Otozane/issues/59), [#60](https://github.com/binido/Otozane/issues/60)).
+- [ ] Verify packaged plugin matrix on both targets ([#61](https://github.com/binido/Otozane/issues/61)) and confirm clean upgrade from `0.6.1` with preserved profiles.
+- [ ] Fix any reproducible audio loss, unexpected unmute, lost profile data, or broken upgrade before tagging `v1.0.0`.
 
-### Deferred
+## Deferred past 1.0
 
-- Apple Developer ID signing and notarization. Keep the ad-hoc macOS trust
-  limits documented, including the limits of the driver's writer identity
-  check. [Audit, C-01 and C-02](audit/REMEDIATION.md)
-- Plugin editor windows, JSFX graphics, and support for changes to plugin
-  latency while running.
-- Hush energy optimization [#20](https://github.com/binido/Otozane/issues/20)
-  and resampling-based clock drift correction. Promote a fix if candidate
-  testing finds repeatable audio problems.
-- Targeted Hush testing with Bluetooth and large Core Audio buffers. The
-  five-hour session covers the maintainer's everyday setup. Use the audit
-  scenario for follow-up if the processed microphone drops out or repeatedly
-  falls back to dry audio.
-  [Audit, C-13](audit/REMEDIATION.md)
+- **Apple Developer ID signing, notarization, and authenticated in-app updates**: Requires maintainer signing keys or signed package repositories meeting [docs/update-trust-matrix.md](docs/update-trust-matrix.md#criteria-for-re-enabling-in-app-installation-post-10).
+- **Plugin editor windows and JSFX graphics (`@gfx`)**: All plugins are edited through Otozane's effect cards in 1.0.
+- **Runtime plugin latency updates**: Initial plugin latency is applied at activation; dynamic latency changes during playback are tracked in [#67](https://github.com/binido/Otozane/issues/67).
+- **Hush paced CPU/energy optimization**: Tracked in [#20](https://github.com/binido/Otozane/issues/20); see [docs/research/hush-accelerators.md](docs/research/hush-accelerators.md).
+- **Linux `aarch64` release packages, Windows support, MIDI/instruments, AAX, and CPU architecture bridges**: Outside 1.0 scope.
 
-## Implementation history
-
-These milestones record earlier implementation checkpoints.
-
-Status legend: [x] done, [~] partial, [ ] not started.
-
-### Crates
+## Workspace overview
 
 | Crate | Role |
-|-------|------|
-| `otozane-core` | Platform-independent DSP engine, built-in effects, RNNoise and Hush FFI, chain, config/profile model, IPC protocol types |
-| `otozane-pipewire` | Linux backend: device discovery, capture stream, `Otozane Microphone` virtual source |
-| `otozane-coreaudio` | macOS backend: device polling, capture through `cpal`, output into the Otozane Microphone driver (`packaging/macos/driver`, libASPL), resampling |
-| `otozane-service` | `otozaned` background service: owns the engine and backend, persists config, serves IPC over a Unix socket |
-| `otozane-ui` | `otozane` egui desktop app, talks to the service over IPC |
-| `otozane-plugins` | Third-party plugin hosting (VST3), subprocess scanning |
-
-### Phases
-
-1. [x] Functional pipeline: workspace, engine, PipeWire capture, virtual source, gain. Verified with `scripts/e2e.sh` (`pw-record` receives the processed signal).
-2. [x] RNNoise: FFI to system `librnnoise`, 480-sample framing, mix, VAD gate. Verified suppressing white noise end to end.
-2a. [x] Hush: runtime-loaded `libweya_nc` (built from source), worker thread with fixed latency, stateful 48/16 kHz resampling, bundled in packages. Verified end to end (no late frames at quantum 1024; competing speaker alone -13 dB vs -0.4 dB with RNNoise).
-3. [x] Desktop UI: egui theme, Space Grotesk, Lucide icons, device selection, meters, IPC client.
-4. [x] DSP and profiles: gate, parametric EQ (with response curve), compressor, limiter, chain editor with drag-and-drop, profile management.
-5. [~] Plugin hosting. Done: VST3 (scan in a separate process per bundle, load, process, parameters, state in profiles, bypass, latency, load errors shown on the effect card, plugin browser). Verified with LSP plugins (`tests/lsp.rs`, and `scripts/e2e.sh` with LSP Limiter). JSFX via ysfx (`scripts/fetch-ysfx.sh`, static build from `build.rs` with CMake; scripts found in `~/.config/REAPER/Effects` (macOS: `~/Library/Application Support/REAPER/Effects`) and the plugin directories, `*.jsfx` and extensionless files with `desc:`; visible sliders as normalized parameters, state with `@serialize` data in profiles, `pdc_delay` as latency, compile errors on the effect card). Verified with `tests/jsfx.rs` (`tests/gain.jsfx`) and `scripts/e2e.sh` with that script in the chain (-24 dB: peak 0.250 to 0.016). Open: latency changes reported by a plugin at runtime are ignored until it is re-added; plugin editor windows.
-6. [~] Service hardening: done: IPC, single instance, systemd user unit with a "Start with session" switch in the UI (verified: enable, start, restart after kill -9), device unplug/replug recovery, PipeWire reconnect loop, diagnostics, coexistence with a running EasyEffects. Open: verify behavior across suspend/resume and PipeWire restarts on a real session.
-7. [x] Tray and login: StatusNotifierItem tray via `ksni` (service state, show/hide, quit). The tray and menu bar icon is crossed out when Muted, on Audio error or Service stopped, and dimmed when Bypassed (`packaging/tray*.svg`). Closing the window hides it; reopening reuses the eframe event loop. Optional XDG autostart entry (`--hidden`, tray only) behind a Settings switch. Verified on niri with Noctalia by driving the tray over D-Bus (show, hide, repeated show, quit). Not verified: an actual logout/login with the entry.
-8. [~] Expansion. Done: packaging (PKGBUILD, deb, rpm), macOS backend (Core Audio through `cpal`, own Otozane Microphone driver (libASPL loopback, writes only from otozaned; verified: tone through, foreign writer dropped, muted is digital silence), launchd agent, `.dmg`, verified with `scripts/e2e-macos.sh` and under launchd). macOS window in the system frame (Metal through wgpu) and a menu bar icon (`tray-icon`, verified: mode switch, hide on close, show, quit), the Dock icon reopens a closed window (reopen Apple event), Hush as `libweya_nc.dylib` in `Contents/Resources/hush` (bench: 1.8% of one core mono, worst 10 ms block 0.29 ms; the running service shows about 9-11% of one core in `top`). Open: CLAP, plugin editors; on macOS VST3 (`Contents/MacOS` bundles), notarization.
-
-### Key decisions
-
-- Capture stream + feed stream connected by a lock-free SPSC ring buffer; the feed is linked by us into a client-owned `support.null-audio-sink` exposed as `Audio/Source/Virtual` (WirePlumber will not link a playback stream into a source).
-- The capture stream always targets an explicit node and never our own virtual source, so no feedback loop is possible through auto-linking.
-- Parameters are atomics read by the RT thread; structural chain changes are built off-thread and swapped in through an SPSC queue, and the old chain is returned for deallocation off the RT thread.
-- IPC: newline-delimited JSON over `$XDG_RUNTIME_DIR/otozane.sock`.
-- Config: TOML under `$XDG_CONFIG_HOME/otozane/`.
-- macOS keeps the shared egui UI in the system window frame (Metal through wgpu). A native AppKit or Liquid Glass UI would duplicate every screen, the native part is limited to a menu bar icon.
+| --- | --- |
+| `otozane-core` | Platform-independent DSP engine, built-in effects (including RNNoise and Hush FFI), config/profile types, shared backend helpers, IPC protocol |
+| `otozane-pipewire` | Linux PipeWire/WirePlumber backend: device discovery, capture stream, `Otozane Microphone` virtual source, `Otozane Monitor` |
+| `otozane-coreaudio` | macOS Core Audio backend: HAL device polling/watches, capture resampling, clock-matched playback to `Otozane.driver`, monitor |
+| `otozane-plugins` | Native plugin hosting and scanning for VST3, CLAP, Audio Units (AUv2), LV2, LADSPA 1.1, and JSFX (via ysfx) |
+| `otozane-service` | `otozaned` background service: engine/backend lifecycle, plugin scanner helpers, persistence, Unix socket IPC server |
+| `otozane-ui` | `otozane` egui/eframe desktop client (Roboto + Lucide icons, monochrome Material 3 theme), tray/menu bar, release checker, macOS HAL driver manager |

@@ -1,241 +1,90 @@
-# Native plugin host contract for Otozane 1.0
+# Native Plugin Host Contract (Otozane 1.0)
 
-This design starts from the [0.6.1 release](https://github.com/binido/Otozane/tree/v0.6.1)
-and applies to the [format expansion in the 1.0 roadmap](../PLAN.md#1-expand-plugin-format-support).
-The matrix lists acceptance targets. Use the README for support in a released build.
+This contract defines how third-party audio plugin formats integrate with discovery, the real-time engine, and `0.6.1`-compatible profiles across Otozane's 1.0 targets (**Linux `x86_64`** and **macOS `arm64`**). For end-user plugin usage, see [Plugins](plugins.md).
 
-## Host interface
+## Host boundaries
 
-| Module | Responsibility |
+| Component | Responsibility |
 | --- | --- |
-| [Core configuration](../crates/otozane-core/src/config.rs) | Persist the chain ID, enabled flag, plugin reference, normalized parameters and opaque state. |
-| [Plugin adapters](../crates/otozane-plugins/src/lib.rs) | Discover and validate classes, instantiate an audio `Processor` and a separate `PluginControl`, and translate format-specific parameters, state and errors. |
-| [Service entry point](../crates/otozane-service/src/main.rs) and [service](../crates/otozane-service/src/service.rs) | Own the scanner helpers, discovery cache, active instances, profile state capture and IPC. |
-| [Core engine](../crates/otozane-core/src/engine.rs) | Split blocks, convert the interleaved stream to planar buffers, apply the chain and provide latency-aligned bypass. |
-| [IPC](../crates/otozane-core/src/protocol.rs) and [UI](../crates/otozane-ui/src/effects.rs) | The browser displays the last inventory and scan errors. Cards use service-provided parameter descriptors, values, text and load errors. Parameter and chain edits travel through the [background client](../crates/otozane-ui/src/client.rs). |
+| [`crates/otozane-core/src/config.rs`](../crates/otozane-core/src/config.rs) | Persists chain `id`, `enabled`, `PluginRef`, normalized `params`, and lowercase-hex opaque `state`. |
+| [`crates/otozane-plugins/src/lib.rs`](../crates/otozane-plugins/src/lib.rs) | Discovers and validates candidates, instantiates `Processor` + `PluginControl`, and translates parameters, state, and errors per format. |
+| [`crates/otozane-service/src/main.rs`](../crates/otozane-service/src/main.rs), [`service.rs`](../crates/otozane-service/src/service.rs) | Runs isolated scanner helpers, maintains the `plugins-v5.json` cache, owns active `PluginControl` handles, captures state, and serves IPC. |
+| [`crates/otozane-core/src/engine.rs`](../crates/otozane-core/src/engine.rs) | Splits blocks (1–1,024 frames), deinterleaves to planar `f32`, sanitizes samples (`±1.0e6`, no `NaN`/`Inf`), runs slots, and provides latency-aligned bypass. |
+| [`protocol.rs`](../crates/otozane-core/src/protocol.rs), [`client.rs`](../crates/otozane-ui/src/client.rs), [`effects.rs`](../crates/otozane-ui/src/effects.rs) | Transports format-agnostic plugin inventories, parameter descriptors/values/texts, and load errors to the browser and effect cards. |
 
-The backend supplies 48 kHz interleaved `f32`, with one or two channels. The
-engine splits larger buffers into 1–1024-frame blocks, deinterleaves into
-planar `f32` in place for `Processor::process`, and sanitizes non-finite
-samples while clamping to ±1.0e6 at the input boundary and after every slot.
-Prefer the requested channel layout. When an adapter supports a mono/stereo
-fallback, document and test its mapping. Existing VST3 averages stereo input
-for a mono main input bus, duplicates a mono main output bus to stereo, and
-averages a stereo main output bus when the chain is mono. Existing JSFX
-averages stereo inputs for a mono script, duplicates a single output, and
-feeds both inputs from the same mono signal for stereo scripts, keeping the
-first output. Reject layouts or required features the adapter cannot provide.
-Only admit real-time effects with usable audio input and output. Instruments,
-required MIDI or note input, OS/CPU bridges, AAX, and plugin editor windows
-are outside the 1.0 contract.
+### Real-time and lifecycle rules
 
-Initialize, restore state, allocate scratch buffers and start the instance
-before routing audio into it. Publish chain edits through the engine controller
-and reclaim retired processors off the callback. Keep the same instance and
-its state across a reorder when `id`, `kind` and `plugin` match. Removed
-effects fade out over 10 ms (480 frames) with a 25 ms service wait before the
-chain swap. For each new adapter, keep host allocation, deallocation, blocking
-locks, I/O and logging out of processing. Honor the format's required thread
-affinity for setup, control calls and teardown. The existing JSFX control path
-uses a nonblocking `try_lock` and passes a contended block through dry during
-state capture.
-
-Report fixed latency in frames after setup, including any saved settings
-that affect initial latency. The engine delays the dry path and crossfades
-it for bypass, including during warm-up on
-re-enable. VST3 and JSFX currently cap reported latency at one second. Apply
-that budget to new adapters and reject a declared delay above it so that the
-dry path can remain aligned. Runtime latency changes are tracked in [#67](https://github.com/binido/Otozane/issues/67).
+- **Audio format**: 48 kHz interleaved `f32`, 1 or 2 channels, processed in planar blocks of 1–1,024 frames.
+- **Channel fallback**: Prefer the requested layout. When adapting mono↔stereo, average stereo inputs `(L + R) * 0.5` for mono plugins and duplicate mono output to both channels; feed mono input to both inputs of a stereo plugin and average stereo outputs (JSFX keeps `spl0` for mono chains). Reject unsupported layouts or required features.
+- **Scope**: Real-time audio effects with usable audio input and output only. Instruments, required MIDI/note input, OS/CPU bridges, AAX, VST2, and plugin editor windows are outside the 1.0 contract.
+- **Setup & teardown**: Initialize, restore state, allocate scratch buffers, and activate off the audio thread before routing audio. Preserve the live instance across reorders when `(id, kind, plugin)` match. Removed enabled slots fade out over 10 ms (480 frames) with a 25 ms service wait before chain swap. Reclaim retired processors off-thread.
+- **Callback discipline**: Host code keeps allocation, deallocation, blocking locks, I/O, and logging out of `Processor::process` (JSFX state capture uses a non-blocking `try_lock` and passes a contended block through dry).
+- **Latency**: Report constant initial latency in frames after setup, capped at **48,000 frames (1 second)**; reject declared delays above 1 second so dry-path alignment stays bounded. Runtime latency changes are deferred to [#67](https://github.com/binido/Otozane/issues/67).
 
 ## Discovery and failure handling
 
-`plugin_dirs` in settings adds search directories to file-based formats.
-Process environment overrides belong to `otozaned`, including when started by
-launchd. Use absolute roots, skip empty path entries, deduplicate identical
-resolved scan candidates, and keep traversal bounded and cycle-safe. Keep
-bundles intact. Candidate recognition and native binary validation belong to
-each format adapter. Validate the ELF machine or the selected Mach-O slice
-before loading native files, for both discovery and explicit profile paths.
-Report a useful reason for wrong OS, architecture, ABI, missing dependency
-or unsupported audio layout. For a registered AU, require native in-process
-instantiation and verify any bundle executable the adapter can locate.
+- `plugin_dirs` adds extra absolute directories to file-based formats. Process environment overrides (`CLAP_PATH`, `LV2_PATH`, `LADSPA_PATH`) belong to `otozaned`.
+- Traversal is bounded, cycle-safe, deduplicated by canonical path per format, and never walks inside native bundles (`.vst3`, `.clap`, `.lv2`, `.component`) as JSFX scripts.
+- Native binaries are statically validated (ELF machine or Mach-O host `arm64` slice) before `dlopen` for both discovery and explicit profile paths.
+- Every native candidate is scanned in an isolated helper (`otozaned --scan <BUNDLE>` for VST3; `otozaned --scan-format clap|au|lv2|ladspa <TARGET>` for the other native formats) with:
+  - C `stdout` isolated from plugin noise (`isolate_scanner_stdout`),
+  - 30-second timeout, 1 MiB stdout limit, 250 ms post-exit drain window,
+  - Linux `PR_SET_PDEATHSIG(SIGKILL)` parent-death binding,
+  - kill + reap on cancel, timeout, or overflow.
+- Scans retain the previous inventory while running or if cancelled. Completed scans publish working plugins alongside per-candidate errors, write `plugins-v5.json` atomically, and leave live chain instances untouched.
+- Ordinary load or restore errors produce a pass-through slot with the diagnostic error shown on the effect card via `Status.effects`, preserving `plugin`, `params`, `state`, and `enabled` through edits, saves, exports, and imports. Failed state captures report an error and keep the previous saved blob.
+- Loaded native plugins execute in-process inside `otozaned`; a runtime crash stops the service.
 
-Run native discovery that loads plugin code in isolated scanner helpers. Use
-one helper per candidate file, bundle or AU component identity. The existing
-`otozaned --scan BUNDLE` VST3 entry point uses a 30-second timeout, a 1 MiB
-stdout cap, a 250 ms post-exit drain window (so descendants holding stdout
-open cannot stall a scan), and kills and reaps a cancelled, over-budget or
-timed-out helper. Preserve `otozaned --scan BUNDLE` for VST3, add a
-format-scoped helper entry point (for example `otozaned --scan-format FORMAT TARGET`)
-for new native formats, and apply the same limits to every native scanner.
-AU registry enumeration returns identities before any per-component validation.
-LV2 metadata enumeration can inspect RDF before any executable is probed.
-JSFX discovery reads metadata without compiling or executing it. Preserve its
-four-level walk, root source size limit and patched ysfx import budget on load,
-and skip `.clap`, `.lv2` and `.component` bundles alongside `.vst3` so native
-bundle contents are not misread as extensionless scripts.
+## `0.6.1` compatibility guarantees
 
-`scan_plugins` acknowledges scheduling and `list_plugins` returns the last
-inventory with its `scanning` flag. Keep the previous inventory while scanning
-and after a cancelled or globally failed scan. In a completed scan, publish
-good results alongside per-candidate errors. Replace a removed or rejected
-candidate with its observed result while retaining every working candidate.
-Write the versioned plugin cache atomically (`PluginList` with `scanning`, `dirs`,
-`plugins`, and `errors`); if an existing cache is unreadable or uses an
-incompatible schema on startup, remove it and trigger a rescan. A scan leaves
-running instances alone.
+All 1.0 format additions preserve compatibility with `0.6.1` profiles, settings, and IPC:
 
-An ordinary load error, including an explicit restore failure returned by
-an adapter, appears on that card through
-`Status.effects`, using a pass-through slot so later effects keep processing.
-Preserve the failed slot's plugin reference, parameters, opaque state and
-enabled flag through save, export and import. If saving current plugin state
-fails, report the error and keep the last saved blob. Profile preservation
-across missing formats is verified in [#49–#51](https://github.com/binido/Otozane/issues/51).
-The scanner isolates scan failures. Loaded processors execute in `otozaned`,
-where a native crash can stop the service.
+- **Profiles (`config.rs`)**: Keep `kind = "plugin"`, `id`, `enabled`, `plugin` (`format`, `path`, `uid`, `name`, `vendor`), `params`, and lowercase-hex `state`. Treat `name` and `vendor` as display labels.
+- **Locators**: File-based formats locate by `path` and match `uid` inside it (JSFX uses empty `uid`). AU leaves `path` empty and resolves via the macOS `AudioComponent` registry.
+- **Parameters and state**: Finite normalized `0.0..=1.0` values keyed by stable format-specific identifiers. Non-finite bounds/defaults and parameters are sanitized before IPC serialization. Restore opaque `state` first, then apply explicit `params` so user edits take precedence. Preserve unknown keys across round trips; omit hidden, read-only, and plugin bypass controls.
+- **Settings & IPC**: Existing `0.6.1` `config.toml` files load without migration. Preserve newline-delimited JSON, 1 MiB request cap, and format-agnostic UI rendering via `PluginFormat::name()` and `Status.effects`.
 
-## 0.6.1 compatibility and shared schemas
+## Format specification matrix
 
-All 1.0 format additions must preserve backward compatibility with serialized
-0.6.1 profiles, settings, identifiers, and IPC behavior:
-
-- **Profiles and `EffectConfig` (`crates/otozane-core/src/config.rs`)**: Keep
-  `kind = "plugin"`, `id`, `enabled`, `plugin`, `params` and `state` in TOML
-  and JSON. Preserve `PluginRef` fields (`format`, `path`, `uid`, `name`,
-  `vendor`) and lowercase `vst3` / `jsfx` format tokens. Treat `name` and
-  `vendor` as display labels.
-- **Locators and identity**: For file-based formats, use the saved `path` as
-  the locator and validate `uid` inside it. If an adapter offers a
-  cross-install lookup, it must resolve one unambiguous exact format/class
-  match without mutating the saved reference on failure. JSFX has no class ID,
-  so keep its path and empty `uid`. AU may leave `path` empty and resolve via
-  the system registry.
-- **Parameters and opaque state**: Parameters use finite normalized 0–1 values
-  keyed by the adapter's stable identifier, independently of display label and
-  enumeration order. Sanitize non-finite `ParamDesc` bounds/defaults and drop
-  non-finite `EffectConfig.params` before IPC serialization. Restore opaque
-  state first, then apply known explicit `params` so user edits win. Preserve
-  unknown keys for round trips and omit read-only, hidden and plugin bypass
-  controls from cards. Store opaque bytes as lowercase hex (`encode_state` /
-  `decode_state`), as shipped in 0.6.1 (note that the legacy doc comment in
-  `config.rs` says base64, but the wire and file format is hex and must not
-  change). Legacy adapters can fall back to defaults for unreadable blobs; keep
-  legacy profiles readable and preserve saved state for slots that fail to load.
-- **Settings (`config.toml`)**: Preserve `plugin_dirs: Vec<String>`, `channels`
-  (1 or 2), `active_profile`, `processing_enabled`, `stop_on_close`, and
-  `input_device`. Existing 0.6.1 settings files without new keys must load
-  unchanged.
-- **IPC and UI (`protocol.rs`, `client.rs`, `effects.rs`)**: Preserve
-  newline-delimited JSON with the 1 MiB request cap, existing request/response
-  shapes (`set_chain`, `set_param`, `set_effect_enabled`, `list_plugins`,
-  `scan_plugins`, `get_profile`, `import_profile`, `status`), `PluginList` /
-  `PluginInfo`, and `Status.effects: Vec<EffectInfo>` (`error`, `params`,
-  `values`, `texts`). Keep the UI browser and effect cards format-agnostic via
-  `PluginFormat::name()` and service-supplied `EffectInfo`. Treat new
-  `PluginFormat` tokens as additive for matching service/UI versions.
-
-## Format matrix: discovery, identity, filtering and state
-
-Each roadmap format maps to a dedicated adapter module under
-`crates/otozane-plugins/src/`, a frozen lowercase `PluginFormat` token, and
-explicit audio-only filtering rules:
-
-| Format (`token`, module) | Linux x86_64 and aarch64 | macOS arm64 | Plugin UID, parameter keys and audio-only filter | State and initial latency |
+| Format (`token`, module) | Linux (`x86_64`) roots | macOS (`arm64`) roots | UID, parameter keys, and filter | State and initial latency |
 | --- | --- | --- | --- | --- |
-| VST3 (`vst3`, `vst3.rs` + `vst3/{linux,macos,macho}.rs`) | Retain `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` and `Contents/<arch>-linux/*.so`. | Retain `~/Library/Audio/Plug-Ins/VST3` and `/Library/Audio/Plug-Ins/VST3`. Resolve `CFBundleExecutable` under `Contents/MacOS` with Mach-O host-slice validation. [Steinberg bundle layout](https://steinbergmedia.github.io/vst3_dev_portal/pages/Technical%2BDocumentation/Locations%2BFormat/Plugin%2BFormat.html) | Preserve 32-hex-digit class ID and decimal `ParamID` strings. Admit `Audio Module Class`. Exclude `Instrument` and components that report no audio output bus after initialization. | Preserve u32 LE component length, component bytes, then controller bytes. Read `getLatencySamples` after activation. |
-| CLAP (`clap`, `clap.rs`) | Add `~/.clap`, `/usr/lib/clap`. | Add `~/Library/Audio/Plug-Ins/CLAP` and `/Library/Audio/Plug-Ins/CLAP`. | Descriptor ID and decimal `clap_id` for parameters. Search `CLAP_PATH` as additional roots on both OSes. Admit `audio-effect` plugins with audio I/O ports; exclude `instrument` and MIDI/note-only plugins. [CLAP entry contract](https://github.com/free-audio/clap/blob/main/include/clap/entry.h) | Use the state extension when available and save explicit parameters independently. Read the latency extension when present. |
-| Audio Units (`au`, `au.rs`) | Format unavailable (out of scope). | Enumerate native registered AUv2 audio effects. Standard installation roots are `~/Library/Audio/Plug-Ins/Components` and `/Library/Audio/Plug-Ins/Components`. Use the registry for discovery. [Apple Audio Components](https://developer.apple.com/documentation/audiotoolbox/audio-components) | Component type/subtype/manufacturer tuple and parameter scope/element/ID tuple. Admit `kAudioUnitType_Effect` (`aufx`) with usable audio I/O; exclude instruments, generators, and mixers. | Persist class info when supported. Convert reported latency in seconds to frames at 48 kHz. AUv3 extensions need a separate lifecycle design. |
-| LV2 (`lv2`, `lv2.rs`) | Add `~/.lv2`, `/usr/local/lib/lv2`, `/usr/lib/lv2`. | Add `~/Library/Audio/Plug-Ins/LV2`, `/Library/Audio/Plug-Ins/LV2`, `/usr/local/lib/lv2`, `/usr/lib/lv2`. | Plugin URI and port symbol. If set, `LV2_PATH` replaces defaults, plus `plugin_dirs`. Admit plugins with audio input and output ports; exclude `lv2:InstrumentPlugin` and MIDI-only classes. [LV2 directory layout](https://lv2plug.in/pages/filesystem-hierarchy-standard.html) | Save supported portable State extension data plus explicit control values. Keep state needing unsupported external files out of the support claim. Read a designated latency port after priming off the callback when required. [State](https://lv2plug.in/c/html/group__state.html) · [Ports](https://lv2plug.in/ns/lv2core) |
-| LADSPA (`ladspa`, `ladspa.rs`) | Add `~/.ladspa`, `/usr/local/lib/ladspa`, `/usr/lib/ladspa`. | Use those same roots for native Mach-O libraries. | Descriptor `UniqueID` and control input port index, as decimal strings. If set, `LADSPA_PATH` replaces defaults, plus `plugin_dirs`. Admit descriptors with audio input and output ports. [LADSPA directory guidance](https://www.ladspa.org/ladspa_sdk/shared_plugins.html) | Persist control values. LADSPA has no standard opaque state or declared latency API. Verify alignment only for effects with a supported, documented latency convention. |
-| JSFX (`jsfx`, `jsfx.rs`) | Retain `~/.config/REAPER/Effects` and scanning in other plugin roots as in 0.6.1. | Retain `~/Library/Application Support/REAPER/Effects` and scanning in other plugin roots as in 0.6.1. | Script path, empty UID and one-based `sliderN` keys. Admit scripts with usable audio I/O. | Preserve u32 LE slider count, u32 LE index and f64 LE value per slider, then `@serialize` bytes. Read `pdc_delay` after the setup slider pass. |
-| VST2 (`vst2`, `vst2.rs`, conditional) | Blocked by [#46](https://github.com/binido/Otozane/issues/46). | Same decision. | Record the elected ABI, roots, identity scheme, audio-effect filter (excluding synths/instruments), and authorized fixtures in that decision if approved. | The conditional implementation in [#47](https://github.com/binido/Otozane/issues/47) must specify supported parameter and state forms and initial delay. |
+| **VST3** (`vst3`, `vst3.rs`) | `~/.vst3`, `/usr/lib/vst3`, `/usr/local/lib/vst3` (`Contents/<arch>-linux/*.so`) | `~/Library/Audio/Plug-Ins/VST3`, `/Library/Audio/Plug-Ins/VST3` (`Contents/MacOS/<CFBundleExecutable>`) | 32-hex-digit TUID; decimal `ParamID`. Admit `Audio Module Class`; exclude `Instrument` and components without audio outputs. | `u32 LE` component length + component bytes + controller bytes. `getLatencySamples` after activation. |
+| **CLAP** (`clap`, `clap.rs`) | `~/.clap`, `/usr/lib/clap` (+ `CLAP_PATH`) | `~/Library/Audio/Plug-Ins/CLAP`, `/Library/Audio/Plug-Ins/CLAP` (+ `CLAP_PATH`) | Descriptor ID; decimal `clap_id`. Admit `audio-effect` with mono/stereo audio I/O; exclude instruments and MIDI-only plugins. | State extension (when present) + explicit params. Latency extension after activation. |
+| **Audio Units** (`au`, `au.rs`) | Out of scope (macOS format) | System `AudioComponent` registry (`~/Library/Audio/Plug-Ins/Components`, `/Library/Audio/Plug-Ins/Components`) | `tttttttt:ssssssss:mmmmmmmm` hex tuple; `scope:element:id`. Admit synchronous AUv2 `aufx` effects; exclude AUv3, async, instruments, generators, mixers. | Binary plist `ClassInfo` (when supported) + explicit params. `kAudioUnitProperty_Latency` converted to frames at 48 kHz. |
+| **LV2** (`lv2`, `lv2.rs`) | `~/.lv2`, `/usr/local/lib/lv2`, `/usr/lib/lv2` (or `LV2_PATH` if absolute; supports root-owned `/usr/lib/lv2` symlinks to `/usr/lib`) | `~/Library/Audio/Plug-Ins/LV2`, `/Library/Audio/Plug-Ins/LV2`, `~/.lv2`, `/usr/local/lib/lv2`, `/usr/lib/lv2` (or `LV2_PATH`) | Plugin URI; port symbol. Admit audio I/O effects; exclude `lv2:InstrumentPlugin` and MIDI-only classes. Skip vocabulary-only bundles. | Portable LV2 State extension (`OTZLV2S1` envelope) + explicit control values. Designated latency port probed off-callback. |
+| **LADSPA 1.1** (`ladspa`, `ladspa.rs`) | `~/.ladspa`, `/usr/local/lib/ladspa`, `/usr/lib/ladspa` (or `LADSPA_PATH` if absolute) | Same roots for native `arm64` Mach-O libraries (or `LADSPA_PATH`) | Decimal `UniqueID`; decimal control input port index. Admit 1–2 channel audio I/O descriptors. | Explicit control values only (no standard opaque state API). Optional `latency` / `_latency` control output port probed off-callback. |
+| **JSFX** (`jsfx`, `jsfx.rs`) | `~/.config/REAPER/Effects` + VST3/`plugin_dirs` (depth ≤ 4) | `~/Library/Application Support/REAPER/Effects` + VST3/`plugin_dirs` (depth ≤ 4) | Script path, empty UID; `sliderN` keys. Admit scripts with usable audio I/O; enforce 1 MiB/file and 8 MiB/load budgets. | `u32 LE` count + `(u32 index, f64 value)` pairs + `@serialize` bytes. `pdc_delay` after setup slider pass. |
+| **VST2** | **Excluded** | **Excluded** | Excluded from Otozane 1.0 by [VST2 distribution decision](vst2-decision.md). | — |
 
 ## Test effects
 
-| Fixture | Formats and targets | Acquisition and expected result |
+Keep third-party fixtures in disposable directories outside release artifacts and preserve upstream notices (including DPF's per-format licensing).
+
+| Fixture | Formats | Acquisition and expected result |
 | --- | --- | --- |
-| DISTRHO DPF **Parameters** 1.0.0, ISC | VST3, CLAP, LV2, LADSPA on all three targets. AU on macOS arm64. | Check out [DPF at `4238e1c`](https://github.com/DISTRHO/DPF/tree/4238e1c7f0351bbe488d79f0899c540543ac7583/examples/Parameters) and initialize submodules with `git submodule update --init --recursive` (for VST3, `scripts/build-test-vst3.sh` automates this). On each native target, run `make -C examples/Parameters HAVE_OPENGL=false ladspa lv2_sep vst3 clap`. On macOS include `au` in the same build. For LV2, run `make -C utils/lv2-ttl-generator` and `./utils/generate-ttl.sh` from the DPF root before staging the bundle from `bin/`. Stereo channels should pass through unchanged, and the nine switches should be editable and round-trip. Expect zero delay. |
-| DISTRHO DPF **Latency** 1.0.0, ISC | VST3, CLAP, LV2, LADSPA on all three targets. AU on macOS arm64. | Same pinned [DPF commit `4238e1c`](https://github.com/DISTRHO/DPF/tree/4238e1c7f0351bbe488d79f0899c540543ac7583/examples/Latency) (`scripts/build-test-vst3.sh` builds `d_latency.vst3`). Build with `make -C examples/Latency HAVE_OPENGL=false <formats>`. At 48 kHz mono, expect a reported latency of 48,000 frames (the 1 s cap) and an impulse delayed by exactly 48,000 frames, with aligned dry bypass. Note that its startup ring discards the initial `(N - (48,000 mod N)) mod N` frames when block size `N` does not divide 48,000 (at 1024-frame blocks, input frames 0–127 are discarded and output begins at frame 48,128 from input frame 128), so place acceptance impulses at least 128 frames after activation for 1024-frame runs. |
-| Otozane **Test Gain**, [v0.6.1 source](https://github.com/binido/Otozane/blob/v0.6.1/crates/otozane-plugins/tests/gain.jsfx), [MIT](../LICENSE) | JSFX on all three targets. | Build Otozane with the pinned ysfx sources using [development setup](../DEVELOPMENT.md#setup). Copy the script to a fixture root. A 0.5 input becomes 0.0005 at −60 dB in mono and stereo. Restore the saved slider setting and confirm the same output. |
-| DISTRHO **3BandEQ** 1.0.0, LGPL v3, independent effect | VST3, CLAP, LV2, LADSPA on all three targets. | Use the native tarball or macOS universal DMG from [DPF-Plugins v1.7](https://github.com/DISTRHO/DPF-Plugins/releases/tag/v1.7). If the selected format is missing, build the [pinned source](https://github.com/DISTRHO/DPF-Plugins/tree/v1.7/plugins/3BandEQ) with the corresponding target and LV2 metadata generation as above, using the release's vendored `dpf/`. For a steady stereo tone with neutral EQ bands, changing Master from 0 to −6 dB should scale amplitude by about 0.501. |
-| Brummer **Rumor** 0.1.3, GPL-2.0-or-later, independent effect | AU on macOS arm64. | Obtain the universal DMG from [ToneTwistPlugs v0.8](https://github.com/brummer10/ToneTwistPlugs/releases/tag/v0.8). Stage `rumor.component` in the test user's Components directory and confirm its arm64 slice. On a steady mono tone with fixed Intensity, raising Level from 0.3 to 0.7 should raise settled RMS. [Plugin source](https://github.com/brummer10/ToneTwistPlugs/tree/v0.8/plugins/Rumor) |
-| reincore **MegaGrit** v2.0, [MIT](https://github.com/reincore/megagrit-jsfx/blob/main/LICENSE), independent effect | JSFX on all three targets. | Copy the [pinned ReaPack script](https://raw.githubusercontent.com/ReaTeam/JSFX/9ff4669c904ab09d2109007e66d3eb1ecafeae11/Distortion/reincore_MegaGrit.jsfx) into a fixture root. With Distortion Mix at 0 and Output Volume at 0.5, expect half the left input amplitude on both outputs. Use Test Gain to verify independent stereo processing. |
+| **DISTRHO DPF Parameters** (`1.0.0`, ISC) | VST3, CLAP, LV2, LADSPA (Linux & macOS), AU (macOS) | Built from [DPF `4238e1c`](https://github.com/DISTRHO/DPF/tree/4238e1c7f0351bbe488d79f0899c540543ac7583/examples/Parameters) (`scripts/build-test-vst3.sh` builds VST3, CLAP, and LADSPA; for LV2/AU run `make -C examples/Parameters HAVE_OPENGL=false lv2_sep au` + LV2 TTL generation). Stereo audio passes through unchanged; 9 switches edit and round-trip; zero latency. |
+| **DISTRHO DPF Latency** (`1.0.0`, ISC) | VST3, CLAP, LV2, LADSPA (Linux & macOS), AU (macOS) | Same pinned DPF commit (`scripts/build-test-vst3.sh` builds VST3, CLAP, LADSPA). At 48 kHz mono, reports 48,000 frames (1 s cap) and delays impulses by 48,000 frames with aligned dry bypass. Place impulses ≥ 128 frames after activation when using 1,024-frame blocks. |
+| **Otozane Test Gain** (MIT) | JSFX (Linux & macOS) | [`crates/otozane-plugins/tests/gain.jsfx`](../crates/otozane-plugins/tests/gain.jsfx). Requires ysfx (`scripts/fetch-ysfx.sh`). A `0.5` input becomes `0.0005` at −60 dB in mono and stereo; restores saved slider state. |
+| **DISTRHO 3BandEQ** (`1.0.0`, LGPL-3.0) | VST3, CLAP, LV2, LADSPA | Independent effect from [DPF-Plugins v1.7](https://github.com/DISTRHO/DPF-Plugins/releases/tag/v1.7). On a steady stereo tone with neutral bands, changing Master from `0` to `−6 dB` scales amplitude by ~`0.501`. |
+| **Brummer Rumor** (`0.1.3`, GPL-2.0-or-later) | AU (macOS `arm64`) | Independent effect from [ToneTwistPlugs v0.8](https://github.com/brummer10/ToneTwistPlugs/releases/tag/v0.8). On a steady mono tone with fixed Intensity, raising Level from `0.3` to `0.7` raises settled RMS. |
+| **reincore MegaGrit** (`v2.0`, MIT) | JSFX (Linux & macOS) | Independent effect from [ReaTeam/JSFX `9ff4669`](https://raw.githubusercontent.com/ReaTeam/JSFX/9ff4669c904ab09d2109007e66d3eb1ecafeae11/Distortion/reincore_MegaGrit.jsfx). With Distortion Mix at `0` and Output Volume at `0.5`, outputs half left-input amplitude on both channels. |
 
-Keep third-party artifacts in disposable fixture directories. Preserve
-upstream notices, including [DPF's per-format attribution](https://github.com/DISTRHO/DPF/blob/4238e1c7f0351bbe488d79f0899c540543ac7583/LICENSING.md).
-Record the exact revision and artifact SHA-256, and confirm the native
-architecture before a run. Use a deterministic impulse fixture
-with known nonzero delay when the listed effect only exposes zero delay.
-Add a minimal source fixture if the selected effects cannot exercise an
-advertised capability. For opaque state, vary a value carried in that
-state, verify a fresh instance restores it, and verify an explicit saved
-parameter still takes precedence.
+## Acceptance runs and record format
 
-## Acceptance runs
+Each qualification run tests discovery, parameter editing, bypass/latency alignment, profile save/reload/export/import (including unavailable slots and `0.6.1` captures), and scan failure isolation at 48 kHz across mono, stereo, and block sizes `1`, `64`, `480`, `1024`, plus split boundaries.
 
-Run each applicable fixture on native Linux x86_64, Linux aarch64 and macOS
-arm64 as listed below. Use isolated config, socket, and fixture roots, plus an
-isolated PipeWire node prefix on Linux. Use a disposable macOS user for AU
-registration. Run adapter tests first, then use the service and UI with the
-same fixture. Use a steady tone, distinct left/right signals, and impulses at
-48 kHz. Include 1, 64, 480, and 1024-frame blocks and a split at a block
-boundary. Exercise mono and stereo at the host level even if the independent
-effect is only used in its native layout.
+Record every run with: **Build** (git SHA or package + SHA-256), **Target** (OS/version/arch), **Fixture** (name/version/format/SHA-256/arch), **Environment** (discovery root, isolated config/socket/node prefix, exact command), **Signal**, **Result** (`Verified`, `Failed`, or `Pending` with reason), **Observed vs. expected** (+ evidence link), and **Virtual microphone details** when applicable.
 
-1. Discover each fixture by a default root and any supported override.
-   Verify stable identity across rescans, advertised class filtering, and
-   wrong-architecture and unsupported-layout rejection.
-2. Load, edit from the effect card, and measure output against the fixture's
-   expected result. Verify bypass and re-enable with impulses when the effect
-   reports latency. Check continuity through a downstream working effect.
-3. Save, restart or reload, export, and reimport a profile. Check audible
-   settings and serialized data, including an unavailable effect, then
-   restore the fixture and load it again. Use original 0.6.1 VST3/JSFX profiles
-   for compatibility qualification.
-4. Rescan with a valid effect and a malformed candidate or a test helper that
-   fails or times out. Verify that the good entries remain visible, the
-   failure is reported, and the live chain keeps processing. Exercise a
-   failed load separately and verify that the downstream effect still works.
+## Current qualification status
 
-### Reproducible test record
+| Format | Linux (`x86_64`) | macOS (`arm64`) |
+| --- | --- | --- |
+| **VST3** | **Verified** — automated DPF + LSP suites and full service/UI/virtual-mic run ([#37](https://github.com/binido/Otozane/issues/37)). | **Verified** — automated DPF + Mach-O suites and full service/UI/virtual-mic run ([#37](https://github.com/binido/Otozane/issues/37)). |
+| **CLAP** | **Verified** — automated DPF suite plus controlled desktop/PipeWire/profile run on `v0.9.0` ([#39](https://github.com/binido/Otozane/issues/39)). | **Partial** — automated DPF adapter tests and cross-platform profile round-trips pass; desktop UI + live Core Audio recording pending ([#48](https://github.com/binido/Otozane/issues/48)). |
+| **Audio Units (AUv2)** | Out of scope (macOS format). | **Verified** — automated native AU tests plus full service/UI/virtual-mic run ([#41](https://github.com/binido/Otozane/issues/41)). |
+| **LV2** | **Verified** — automated LV2 suite plus controlled desktop/PipeWire/LSP/Calf run (`v0.9.0`–`v0.10.0`, [#43](https://github.com/binido/Otozane/issues/43), [PR #97](https://github.com/binido/Otozane/pull/97)). | **Partial** — automated LV2 adapter tests and cross-platform profile round-trips pass; desktop UI + live Core Audio recording pending ([#48](https://github.com/binido/Otozane/issues/48)). |
+| **LADSPA 1.1** | **Verified** — automated DPF suite plus controlled desktop/PipeWire/profile run on `v0.9.0` ([#45](https://github.com/binido/Otozane/issues/45)). | **Partial** — automated DPF adapter tests and cross-platform profile round-trips pass; desktop UI + live Core Audio recording pending ([#48](https://github.com/binido/Otozane/issues/48)). |
+| **JSFX** | **Verified** — automated ysfx suite plus controlled desktop/PipeWire/0.6.1 profile run ([#48](https://github.com/binido/Otozane/issues/48)). | **Partial** — automated ysfx + `0.6.1` profile suites pass; independent effect (MegaGrit) + desktop/Core Audio virtual-mic run pending ([#48](https://github.com/binido/Otozane/issues/48)). |
+| **VST2** | **Excluded** ([VST2 decision](vst2-decision.md)). | **Excluded** ([VST2 decision](vst2-decision.md)). |
 
-Record one result per `(format, target, fixture, scenario)` using these fields:
-
-- **Build**: Otozane git revision or packaged artifact + SHA-256
-- **Target**: OS, OS version, CPU architecture
-- **Fixture**: plugin name, version/revision, format, artifact SHA-256, confirmed native architecture
-- **Environment**: discovery root/override, isolated config/socket (and `OTOZANE_NODE_PREFIX` on Linux), exact command
-- **Signal**: 48 kHz, channel count (mono/stereo), block sizes (`1`, `64`, `480`, `1024`, split boundary)
-- **Result**: `Verified`, `Failed`, or `Pending` (missing dependencies, skipped test bodies, and unavailable hardware are `Pending`; every `Failed` or `Pending` entry must state a reason)
-- **Observed vs expected**: measured signal/latency/state or exact error string, plus evidence link (CI run, test log, or issue comment)
-- **Virtual microphone runs (when applicable)**: input device, audio backend, recording app, and app version
-
-### Acceptance matrix
-
-| Format | Linux x86_64 | Linux aarch64 | macOS arm64 |
-| --- | --- | --- | --- |
-| VST3 | **Pending** — full target matrix not yet run; existing LSP integration test available. | **Pending** — native DPF Parameters and Latency **Verified** in-process (`vst3_fixture`); full matrix, independent effect, and service/UI/virtual-mic checks pending. | **Pending** — native DPF Parameters and Latency **Verified** in-process (`vst3_fixture`); audio-app, independent effect, and full matrix checks pending in [#37](https://github.com/binido/Otozane/issues/37). |
-| CLAP | **Pending** — adapter not yet implemented and target matrix not run. | **Pending** — adapter not yet implemented and target matrix not run. | **Pending** — adapter not yet implemented and target matrix not run. |
-| AU | Out of scope (macOS format). | Out of scope (macOS format). | **Pending** — adapter not yet implemented and target matrix not run. |
-| LV2 | **Pending** — adapter not yet implemented and target matrix not run. | **Pending** — adapter not yet implemented and target matrix not run. | **Pending** — adapter not yet implemented and target matrix not run. |
-| LADSPA | **Pending** — adapter not yet implemented and target matrix not run. | **Pending** — adapter not yet implemented and target matrix not run. | **Pending** — adapter not yet implemented and target matrix not run. |
-| JSFX | **Pending** — target matrix not yet run on Linux x86_64. | **Pending** — target matrix not yet run on Linux aarch64. | **Pending** — in-process Test Gain discovery, mono/stereo DSP, and state restore **Verified**; independent effect (MegaGrit), service/UI, and virtual-mic checks pending. |
-| VST2 | **Pending** — blocked by distribution decision in [#46](https://github.com/binido/Otozane/issues/46). | **Pending** — blocked by distribution decision in [#46](https://github.com/binido/Otozane/issues/46). | **Pending** — blocked by distribution decision in [#46](https://github.com/binido/Otozane/issues/46). |
-
-Baseline evidence on 2026-12-02 at Otozane `77f37e6`, macOS 27.2.1 arm64:
-`cargo test --locked -p otozane-plugins -- --nocapture` with ysfx linked ran
-six unit and eight JSFX integration tests successfully. The LSP test body
-skipped because its Linux bundle was absent. No failing runtime cases were
-observed in that run. Use the format issues in [#70](https://github.com/binido/Otozane/issues/70)
-to record the full matrix.
-
-The Parameters recipe built VST3, CLAP, AU, LV2 and LADSPA on macOS arm64
-on the same date. The binaries were inspected for architecture and the LV2
-metadata was generated. Host loading and the Linux builds remain pending.
-
-On 2026-12-04, the macOS arm64 and Debian 12 aarch64 DPF VST3 tests measured
-lossless stereo pass-through, switch restoration, and a 48,000-frame mono impulse delay.
-`scripts/build-test-vst3.sh` builds both pinned DPF bundles.
-`OTOZANE_REQUIRE_TEST_FIXTURES=1 cargo test --release --locked -p otozane-plugins --test vst3_fixture`
-runs the checks. The recorded verification covers the host library tests.
+Original `0.6.1` VST3/JSFX captures and cross-platform unavailable-plugin round-trips across all six formats are verified in [`crates/otozane-service/tests/fixtures/profiles-v0.6.1/README.md`](../crates/otozane-service/tests/fixtures/profiles-v0.6.1/README.md). Release-candidate packaged matrix checks are tracked in [#61](https://github.com/binido/Otozane/issues/61).
