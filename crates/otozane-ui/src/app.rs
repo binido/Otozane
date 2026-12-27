@@ -3,7 +3,7 @@ use crate::theme::{self, ThemeChoice};
 use crate::update;
 use crate::widgets::{self, card, icon, icon_text, row, section};
 use crate::{about, chrome, effects, icons};
-use egui::{Frame, Margin, RichText, Ui};
+use egui::{AtomExt as _, Frame, Margin, RichText, Ui};
 use otozane_core::config::EffectConfig;
 use otozane_core::protocol::{CaptureState, Request, Status};
 use serde::{Deserialize, Serialize};
@@ -694,6 +694,7 @@ impl App {
                     }
                 });
             });
+            ui.add_space(2.0);
             ui.scope(|ui| {
                 if !st.processing_enabled || st.muted {
                     ui.multiply_opacity(0.45);
@@ -703,139 +704,240 @@ impl App {
         });
     }
 
-    /// Microphone → effects → virtual microphone, each effect a chip that
-    /// toggles bypass on click.
+    /// Renders the horizontal signal chain with click-to-bypass effect chips.
     fn chain_strip(&mut self, ui: &mut Ui, st: &Status) {
-        let p = theme::current(ui.ctx());
-        let chip = |ui: &mut Ui,
-                    glyph: &str,
-                    label: &str,
-                    fill: egui::Color32,
-                    fg: egui::Color32,
-                    strike: bool| {
-            // M3 filter chip: tonal when selected, outlined otherwise.
-            let mut text = RichText::new(icon_text(glyph, label)).color(fg);
-            let mut b = egui::Button::new(text.clone());
-            if strike {
-                text = text.strikethrough();
-                b = egui::Button::new(text).stroke(egui::Stroke::new(1.0, p.outline));
-            }
-            ui.add(
-                b.fill(fill)
-                    .truncate()
-                    .corner_radius(8)
-                    .min_size(egui::vec2(0.0, 32.0)),
-            )
-        };
-        const ARROW_WIDTH: f32 = 14.0;
+        const CHIP_HEIGHT: f32 = 32.0;
+        const CHIP_PAD_X: f32 = 12.0;
+        const CHIP_PAD_Y: f32 = 6.0;
+        const CHIP_ICON_GAP: f32 = 6.0;
+        const CHIP_RADIUS: u8 = 8;
+        const ARROW_WIDTH: f32 = 16.0;
         const PATH_GAP: f32 = 4.0;
-        let width = |label: String, style: egui::TextStyle| {
-            egui::WidgetText::from(label)
-                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, style)
+        const ROW_GAP: f32 = 8.0;
+
+        let p = theme::current(ui.ctx());
+        let dark = ui.visuals().dark_mode;
+        let available_w = ui.available_width().max(1.0);
+        let max_chip_w = (available_w - PATH_GAP - ARROW_WIDTH).max(80.0);
+        let bypassed_stroke = p.outline.gamma_multiply(if dark { 0.65 } else { 0.80 });
+        let state_fill = |base: egui::Color32, alpha: u8| {
+            let overlay =
+                egui::Color32::from_rgba_unmultiplied(p.text.r(), p.text.g(), p.text.b(), alpha);
+            if base == egui::Color32::TRANSPARENT {
+                overlay
+            } else {
+                base.blend(overlay)
+            }
+        };
+
+        let text_width = |text: &str, style: &egui::TextStyle| -> f32 {
+            egui::WidgetText::from(text)
+                .into_galley(
+                    ui,
+                    Some(egui::TextWrapMode::Extend),
+                    f32::INFINITY,
+                    style.clone(),
+                )
                 .size()
                 .x
-                .ceil()
         };
-        let input = icon_text(icons::MIC, "Microphone");
-        let output = icon_text(icons::RADIO, otozane_core::VIRTUAL_DEVICE);
-        let button_padding = 2.0 * ui.spacing().button_padding.x;
-        let effects_width: f32 = self
-            .chain
-            .iter()
-            .map(|effect| {
-                let name = effect.display_name();
-                let normal = width(
-                    icon_text(effects::kind_icon(effect.kind), name),
-                    egui::TextStyle::Button,
-                );
-                let error = width(
-                    icon_text(icons::CIRCLE_ALERT, name),
-                    egui::TextStyle::Button,
-                );
-                normal.max(error) + button_padding
+        let pair_width = |glyph: &str, label: &str, style: &egui::TextStyle| -> f32 {
+            (text_width(glyph, style) + CHIP_ICON_GAP + text_width(label, style)).ceil()
+        };
+
+        // Measure [input, effects..., output] before drawing so arrows stay paired with their node.
+        let mut widths = Vec::with_capacity(self.chain.len() + 2);
+        let mut chip_truncated = Vec::with_capacity(self.chain.len());
+        widths.push(pair_width(icons::MIC, "Microphone", &egui::TextStyle::Body));
+        for effect in &self.chain {
+            let name = effect.display_name();
+            let normal = pair_width(
+                effects::kind_icon(effect.kind),
+                name,
+                &egui::TextStyle::Button,
+            );
+            let error = pair_width(icons::CIRCLE_ALERT, name, &egui::TextStyle::Button);
+            let natural = normal.max(error) + 2.0 * CHIP_PAD_X + 1.0;
+            let truncated = natural > max_chip_w;
+            chip_truncated.push(truncated);
+            widths.push(natural.min(max_chip_w));
+        }
+        widths.push(pair_width(
+            icons::RADIO,
+            otozane_core::VIRTUAL_DEVICE,
+            &egui::TextStyle::Body,
+        ));
+
+        let total = widths.len();
+        let rows = pack_chain_rows(&widths, PATH_GAP, ARROW_WIDTH, available_w);
+
+        let endpoint = |ui: &mut Ui, glyph: &str, label: &str| {
+            ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.x = CHIP_ICON_GAP;
+                ui.horizontal(|ui| {
+                    ui.set_min_height(CHIP_HEIGHT);
+                    ui.label(RichText::new(glyph).color(p.text_weak));
+                    ui.label(RichText::new(label).color(p.text_weak));
+                });
             })
-            .sum();
-        let required_width = width(input.clone(), egui::TextStyle::Body)
-            + width(output.clone(), egui::TextStyle::Body)
-            + effects_width
-            + (self.chain.len() + 1) as f32 * (ARROW_WIDTH + 2.0 * PATH_GAP);
-        let vertical = ui.available_width() < 600.0 || required_width > ui.available_width();
+            .response
+        };
         let arrow = |ui: &mut Ui| {
-            let size = if vertical {
-                egui::vec2(32.0, ARROW_WIDTH)
-            } else {
-                egui::vec2(ARROW_WIDTH, 32.0)
-            };
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+            let (rect, _) =
+                ui.allocate_exact_size(egui::vec2(ARROW_WIDTH, CHIP_HEIGHT), egui::Sense::hover());
             ui.painter().text(
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
-                if vertical {
-                    icons::ARROW_DOWN
-                } else {
-                    icons::ARROW_RIGHT
-                },
+                icons::ARROW_RIGHT,
                 egui::FontId::proportional(14.0),
-                p.text_weak,
+                p.outline,
             );
         };
-        let path = |ui: &mut Ui| {
-            ui.spacing_mut().item_spacing = egui::vec2(PATH_GAP, 2.0);
-            ui.label(RichText::new(input).color(p.text_weak));
-            for i in 0..self.chain.len() {
-                arrow(ui);
-                let e = &self.chain[i];
-                let on = e.enabled;
-                let remote_error = st
-                    .chain
-                    .iter()
-                    .position(|s| s.id == e.id)
-                    .and_then(|k| st.effects.get(k))
-                    .and_then(|info| info.error.as_deref());
-                let (fill, fg) = if remote_error.is_some() {
-                    if on {
-                        (p.raised, p.error)
+        let chip = |ui: &mut Ui,
+                    glyph: &str,
+                    label: &str,
+                    base_fill: egui::Color32,
+                    fg: egui::Color32,
+                    on: bool,
+                    constrain_w: Option<f32>| {
+            // Keep the icon clean and strike only the label on bypassed chips.
+            let inactive_stroke = if on {
+                egui::Stroke::NONE
+            } else {
+                egui::Stroke::new(1.0, bypassed_stroke)
+            };
+            let active_stroke = if on {
+                egui::Stroke::NONE
+            } else {
+                egui::Stroke::new(1.0, p.outline)
+            };
+            let resp = ui
+                .scope(|ui| {
+                    let s = ui.style_mut();
+                    s.spacing.button_padding = egui::vec2(CHIP_PAD_X, CHIP_PAD_Y);
+                    s.spacing.interact_size.y = CHIP_HEIGHT;
+                    let radius = egui::CornerRadius::same(CHIP_RADIUS);
+                    let apply = |wv: &mut egui::style::WidgetVisuals,
+                                 fill: egui::Color32,
+                                 stroke: egui::Stroke| {
+                        wv.bg_fill = fill;
+                        wv.weak_bg_fill = fill;
+                        wv.bg_stroke = stroke;
+                        wv.corner_radius = radius;
+                        wv.fg_stroke = egui::Stroke::new(1.0, fg);
+                        wv.expansion = 0.0;
+                    };
+                    let w = &mut s.visuals.widgets;
+                    apply(&mut w.inactive, base_fill, inactive_stroke);
+                    apply(&mut w.hovered, state_fill(base_fill, 20), active_stroke);
+                    apply(&mut w.active, state_fill(base_fill, 31), active_stroke);
+
+                    let icon_atom = RichText::new(glyph).color(fg);
+                    let label_text = if on {
+                        RichText::new(label).color(fg)
                     } else {
-                        (egui::Color32::TRANSPARENT, p.text_weak)
+                        RichText::new(label).color(fg).strikethrough()
+                    };
+                    let button = egui::Button::new((icon_atom, label_text.atom_shrink(true)))
+                        .gap(CHIP_ICON_GAP)
+                        .truncate()
+                        .min_size(egui::vec2(0.0, CHIP_HEIGHT));
+                    if let Some(max_w) = constrain_w {
+                        ui.add_sized(egui::vec2(max_w, CHIP_HEIGHT), button)
+                    } else {
+                        ui.add(button)
                     }
-                } else if on {
-                    (p.accent_soft, p.text)
-                } else {
-                    (egui::Color32::TRANSPARENT, p.text_weak)
-                };
-                let tip = match remote_error {
-                    Some(err) if on => {
-                        format!("Unavailable (pass-through): {err}. Click to bypass")
-                    }
-                    Some(err) => {
-                        format!("Unavailable and bypassed: {err}. Click to enable")
-                    }
-                    None if on => "Click to bypass".to_string(),
-                    None => "Bypassed. Click to enable".to_string(),
-                };
-                let glyph = if remote_error.is_some() {
-                    icons::CIRCLE_ALERT
-                } else {
-                    effects::kind_icon(e.kind)
-                };
-                if chip(ui, glyph, e.display_name(), fill, fg, !on)
-                    .on_hover_text(tip)
-                    .clicked()
-                {
-                    self.chain[i].enabled = !on;
-                    self.edited();
-                    let id = self.chain[i].id;
-                    self.send(Request::SetEffectEnabled { id, enabled: !on });
-                }
+                })
+                .inner;
+            resp.widget_info(|| {
+                egui::WidgetInfo::selected(egui::Role::Button, ui.is_enabled(), on, label)
+            });
+            if resp.has_focus() {
+                ui.painter().rect_stroke(
+                    resp.rect,
+                    f32::from(CHIP_RADIUS),
+                    egui::Stroke::new(1.5, p.accent),
+                    egui::StrokeKind::Inside,
+                );
             }
-            arrow(ui);
-            ui.label(RichText::new(output).color(p.text_weak))
-                .on_hover_text("Select this microphone in the app you want to record with.");
+            resp.on_hover_cursor(egui::CursorIcon::PointingHand)
         };
-        if vertical {
-            ui.vertical(path);
-        } else {
-            ui.horizontal(path);
+
+        let mut toggled = None;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(PATH_GAP, ROW_GAP);
+            for row_range in rows {
+                ui.horizontal(|ui| {
+                    ui.set_min_height(CHIP_HEIGHT);
+                    ui.spacing_mut().item_spacing.x = PATH_GAP;
+                    for idx in row_range {
+                        if idx == 0 {
+                            endpoint(ui, icons::MIC, "Microphone");
+                        } else if idx == total - 1 {
+                            endpoint(ui, icons::RADIO, otozane_core::VIRTUAL_DEVICE).on_hover_text(
+                                "Select this microphone in the app you want to record with.",
+                            );
+                        } else {
+                            let i = idx - 1;
+                            let e = &self.chain[i];
+                            let on = e.enabled;
+                            let name = e.display_name();
+                            let remote_error = st
+                                .chain
+                                .iter()
+                                .position(|s| s.id == e.id)
+                                .and_then(|k| st.effects.get(k))
+                                .and_then(|info| info.error.as_deref());
+                            let (fill, fg) = if remote_error.is_some() {
+                                if on {
+                                    (p.raised, p.error)
+                                } else {
+                                    (egui::Color32::TRANSPARENT, p.text_weak)
+                                }
+                            } else if on {
+                                (p.accent_soft, p.text)
+                            } else {
+                                (egui::Color32::TRANSPARENT, p.text_weak)
+                            };
+                            let action_tip = match remote_error {
+                                Some(err) if on => {
+                                    format!("Unavailable (pass-through): {err}. Click to bypass")
+                                }
+                                Some(err) => {
+                                    format!("Unavailable and bypassed: {err}. Click to enable")
+                                }
+                                None if on => "Click to bypass".to_string(),
+                                None => "Bypassed. Click to enable".to_string(),
+                            };
+                            let tip = if chip_truncated[i] {
+                                format!("{name}\n{action_tip}")
+                            } else {
+                                action_tip
+                            };
+                            let glyph = if remote_error.is_some() {
+                                icons::CIRCLE_ALERT
+                            } else {
+                                effects::kind_icon(e.kind)
+                            };
+                            let constrain_w = chip_truncated[i].then_some(max_chip_w);
+                            if chip(ui, glyph, name, fill, fg, on, constrain_w)
+                                .on_hover_text(tip)
+                                .clicked()
+                            {
+                                toggled = Some((i, e.id, !on));
+                            }
+                        }
+                        if idx + 1 < total {
+                            arrow(ui);
+                        }
+                    }
+                });
+            }
+        });
+        if let Some((i, id, enabled)) = toggled {
+            self.chain[i].enabled = enabled;
+            self.edited();
+            self.send(Request::SetEffectEnabled { id, enabled });
         }
     }
 
@@ -1568,6 +1670,60 @@ fn format_rate_khz(hz: u32) -> String {
     }
 }
 
+/// Packs signal-chain nodes into horizontal rows within `max_width`.
+///
+/// Non-final nodes keep their trailing connector arrow so arrows never wrap onto
+/// a line of their own.
+fn pack_chain_rows(
+    widths: &[f32],
+    gap: f32,
+    arrow: f32,
+    max_width: f32,
+) -> Vec<std::ops::Range<usize>> {
+    let n = widths.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut rows: Vec<std::ops::Range<usize>> = Vec::new();
+    let mut start = 0;
+    let mut row_w = 0.0;
+
+    for (i, &w) in widths.iter().enumerate() {
+        let trailing = if i + 1 < n { gap + arrow } else { 0.0 };
+        let added = if i == start {
+            w + trailing
+        } else {
+            gap + w + trailing
+        };
+        if i > start && row_w + added > max_width {
+            rows.push(start..i);
+            start = i;
+            row_w = w + trailing;
+        } else {
+            row_w += added;
+        }
+    }
+    rows.push(start..n);
+
+    // Avoid leaving the output endpoint alone on the final row when pulling
+    // the preceding node down keeps that row within `max_width`.
+    if rows.len() >= 2 {
+        let last_len = rows[rows.len() - 1].len();
+        let prev = rows[rows.len() - 2].clone();
+        if last_len == 1 && prev.len() >= 2 {
+            let pulled = n - 2;
+            let combined = widths[pulled] + gap + arrow + gap + widths[n - 1];
+            if combined <= max_width {
+                let row_count = rows.len();
+                rows[row_count - 2] = prev.start..pulled;
+                rows[row_count - 1] = pulled..n;
+            }
+        }
+    }
+
+    rows
+}
+
 fn device_label(st: &Status, name: Option<&str>) -> String {
     let Some(name) = name else {
         return String::new();
@@ -2068,5 +2224,195 @@ mod tests {
         app.last_edit = Instant::now() - Duration::from_secs(1);
         app.sync();
         assert_eq!(app.chain, stale_chain);
+    }
+
+    #[test]
+    fn pack_chain_rows_wraps_horizontally_and_avoids_orphan_output() {
+        // Single row when all nodes fit.
+        assert_eq!(
+            pack_chain_rows(&[100.0, 90.0, 160.0], 4.0, 16.0, 500.0),
+            vec![0..3]
+        );
+
+        // Six effects wrap into compact rows and pull the last effect down with the output.
+        let widths = [100.0, 120.0, 175.0, 210.0, 130.0, 115.0, 100.0, 160.0];
+        assert_eq!(
+            pack_chain_rows(&widths, 4.0, 16.0, 686.0),
+            vec![0..3, 3..6, 6..8]
+        );
+        assert_eq!(pack_chain_rows(&widths, 4.0, 16.0, 746.0), vec![0..4, 4..8]);
+
+        // Widow pull skips when combining the last two nodes would exceed max_width
+        // (100 + 20 + 4 + 150 + 20 = 294 <= 300, while 150 + 24 + 160 = 334 > 300).
+        assert_eq!(
+            pack_chain_rows(&[100.0, 150.0, 160.0], 4.0, 16.0, 300.0),
+            vec![0..2, 2..3]
+        );
+
+        // An oversized node still makes progress on its own row.
+        assert_eq!(
+            pack_chain_rows(&[100.0, 500.0, 160.0], 4.0, 16.0, 300.0),
+            vec![0..1, 1..2, 2..3]
+        );
+    }
+
+    #[test]
+    fn chain_strip_stays_horizontal_fits_width_and_keeps_layout_stable_on_toggle() {
+        use otozane_core::effects::EffectKind;
+
+        let mut eq = EffectConfig::new(5, EffectKind::Equalizer);
+        eq.enabled = false;
+        let chain = vec![
+            EffectConfig::new(1, EffectKind::Gate),
+            EffectConfig::new(2, EffectKind::Rnnoise),
+            EffectConfig::new(3, EffectKind::Hush),
+            EffectConfig::new(4, EffectKind::Compressor),
+            eq,
+            EffectConfig::new(6, EffectKind::Limiter),
+        ];
+        let status = Status {
+            version: "0.10.0".into(),
+            capture: CaptureState::Running("Mic".into()),
+            input_device: None,
+            input_sample_rate: None,
+            devices: Vec::new(),
+            virtual_source_ready: true,
+            processing_enabled: true,
+            stop_on_close: false,
+            muted: false,
+            monitoring: false,
+            input_peak: 0.0,
+            output_peak: 0.0,
+            meters: vec![0.0; chain.len()],
+            effects: vec![Default::default(); chain.len()],
+            chain,
+            active_profile: "Main".into(),
+            diagnostics: Default::default(),
+        };
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx, ThemeChoice::Dark);
+        let (mut app, rx) = App::for_test(status.clone());
+
+        let render = |app: &mut App, width: f32, events: Vec<egui::Event>| {
+            let mut strip_rect = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(width);
+                    strip_rect = ui
+                        .vertical(|ui| {
+                            ui.set_width(width);
+                            app.chain_strip(ui, &status);
+                        })
+                        .response
+                        .rect;
+                },
+            );
+            out.textures_delta.clear();
+            let texts: Vec<(String, egui::Pos2)> = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(t) => Some((t.galley.job.text.clone(), t.pos)),
+                    _ => None,
+                })
+                .collect();
+            (strip_rect, texts)
+        };
+
+        // At 746 px (Overview content width), all six effects wrap into two
+        // compact horizontal rows instead of a tall single-column vertical list.
+        let (rect_before, texts_before) = render(&mut app, 746.0, vec![]);
+        assert!(
+            rect_before.height() <= 80.0,
+            "expected compact two-row horizontal chain, got height {}",
+            rect_before.height()
+        );
+        assert!(
+            rect_before.width() <= 746.5,
+            "chain overflowed available width: {}",
+            rect_before.width()
+        );
+        let pos_of = |texts: &[(String, egui::Pos2)], needle: &str| {
+            texts
+                .iter()
+                .find(|(t, _)| t == needle)
+                .map(|(_, pos)| *pos)
+                .unwrap_or_else(|| panic!("missing rendered text {needle:?}"))
+        };
+        let gate_pos = pos_of(&texts_before, "Noise Gate");
+        let rnnoise_pos = pos_of(&texts_before, "Noise Suppression");
+        assert!(
+            (gate_pos.y - rnnoise_pos.y).abs() < 2.0 && rnnoise_pos.x > gate_pos.x,
+            "expected Noise Gate and Noise Suppression side-by-side: {gate_pos:?} vs {rnnoise_pos:?}"
+        );
+        assert!(
+            texts_before.iter().all(|(t, _)| t != icons::ARROW_DOWN),
+            "horizontal signal chain should not render downward arrows"
+        );
+
+        // Clicking Equalizer re-enables it without shifting surrounding chips.
+        let eq_pos = pos_of(&texts_before, "Equalizer");
+        let click_pos = eq_pos + egui::vec2(12.0, 6.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: click_pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(
+            &mut app,
+            746.0,
+            vec![egui::Event::PointerMoved(click_pos), button(true)],
+        );
+        let (rect_after, texts_after) = render(&mut app, 746.0, vec![button(false)]);
+        assert!(app.chain[4].enabled, "clicking Equalizer should enable it");
+        assert!(matches!(
+            rx.recv_timeout(Duration::from_secs(1)),
+            Ok(Request::SetEffectEnabled {
+                id: 5,
+                enabled: true
+            })
+        ));
+        assert!(
+            (rect_after.height() - rect_before.height()).abs() < 0.5,
+            "toggling bypass should not shift chain height"
+        );
+        assert_eq!(
+            pos_of(&texts_after, "Limiter"),
+            pos_of(&texts_before, "Limiter"),
+            "toggling bypass should not shift sibling chips"
+        );
+
+        // Narrow minimum window width (426 px content width) still wraps cleanly
+        // without overflowing.
+        let (narrow_rect, _) = render(&mut app, 426.0, vec![]);
+        assert!(
+            narrow_rect.width() <= 426.5,
+            "chain overflowed narrow width: {}",
+            narrow_rect.width()
+        );
+
+        // An unusually long plugin name truncates to stay within available width.
+        let mut long_plugin = EffectConfig::new(7, EffectKind::Plugin);
+        long_plugin.plugin = Some(otozane_core::config::PluginRef {
+            format: otozane_core::config::PluginFormat::Vst3,
+            path: "/tmp/Long.vst3".into(),
+            uid: "00000000000000000000000000000000".into(),
+            name: "Very Long Studio Mastering Parametric Equalizer and Multiband Dynamics Suite"
+                .into(),
+            vendor: String::new(),
+        });
+        app.chain.push(long_plugin);
+        let (long_rect, _) = render(&mut app, 426.0, vec![]);
+        assert!(
+            long_rect.width() <= 426.5,
+            "long plugin chip overflowed narrow width: {}",
+            long_rect.width()
+        );
     }
 }
