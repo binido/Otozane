@@ -234,12 +234,21 @@ The flag makes missing Hush, ysfx, or DPF fixtures fail the corresponding
 checks. The separate Linux LSP test needs `lsp-plugins.vst3` at
 `/usr/lib/vst3/lsp-plugins.vst3`.
 
-The [PR workflow](.github/workflows/release.yml) runs debug lint and unit tests on
-Linux x86_64 and macOS arm64. Its `PR checks` job requires both platform
-results to succeed. Tag builds run the full release build, packaging, native
-VST3 fixtures, and the headless PipeWire smoke check. For macOS
-routing work, exercise the installed HAL driver, input permissions, and a real
-recording. Check device reconnect and record across stop-on-close when the
+The [CI workflow](.github/workflows/ci.yml) runs on PRs to `main` and on manual
+dispatch. Linux x86_64 owns the required `PR checks` status. Both platforms run
+debug Clippy and workspace tests independently. A queued or failed macOS arm64
+job leaves the Linux result unchanged. Review macOS failures in Actions even
+when merging is allowed. A new commit cancels older runs for the same PR.
+
+CI caches Cargo downloads, compiled dependencies and native inputs per platform
+and build environment. A manual run on `main` can warm the cache for new PRs.
+The [release workflow](.github/workflows/release.yml) builds from scratch on
+version tags. Publication requires both platforms to pass release lint, build,
+packaging and tests with native fixtures, plus the Linux headless PipeWire
+smoke check.
+
+For macOS routing work, exercise the installed HAL driver, input permissions,
+and a real recording. Check device reconnect and record across stop-on-close when the
 change affects those transitions. Record the build or package checksum, OS,
 device, app, observed signal or error, and any pending checks on the relevant
 qualification issue. See the [1.0 release matrix](PLAN.md#roadmap-to-100).
