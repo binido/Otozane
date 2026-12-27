@@ -1,0 +1,90 @@
+name: Prepare Otozane build
+description: Install the pinned toolchain and prepare native dependencies
+runs:
+  using: composite
+  steps:
+    - name: Install Debian build tools and Rustup
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        apt-get install -y --no-install-recommends curl build-essential clang cmake pkgconf \
+          libpipewire-0.3-dev dpkg-dev rpm desktop-file-utils dbus pipewire pipewire-bin \
+          wireplumber python3 zstd
+        curl -fsSLo /tmp/otozane-rustup.sh https://sh.rustup.rs
+        sh /tmp/otozane-rustup.sh -y --profile minimal --default-toolchain none
+
+    - name: Select the pinned toolchain
+      shell: bash
+      run: |
+        export PATH="$HOME/.cargo/bin:$PATH"
+        rustc --version
+        echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+    - name: Check formatting
+      if: runner.os == 'Linux'
+      shell: bash
+      run: cargo fmt --all -- --check
+
+    - name: Test helper scripts
+      if: runner.os == 'Linux'
+      shell: bash
+      run: |
+        python3 -B -m unittest discover -s scripts/tests
+        if [ -f scripts/tests/test_install_rollback.sh ]; then
+          bash scripts/tests/test_install_rollback.sh
+        fi
+
+    - name: Identify CI build environment
+      id: environment
+      if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+      shell: bash
+      run: |
+        {
+          rustc -vV
+          if [[ "$RUNNER_OS" == macOS ]]; then
+            sw_vers
+            xcode-select -p
+            xcrun --sdk macosx --show-sdk-build-version
+            clang --version
+            cmake --version
+          else
+            dpkg-query -W
+          fi
+        } > "$RUNNER_TEMP/build-env"
+        fingerprint=$(shasum -a 256 "$RUNNER_TEMP/build-env")
+        echo "hash=${fingerprint%% *}" >> "$GITHUB_OUTPUT"
+
+    - name: Cache CI dependencies
+      if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+      id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          ~/.cargo/registry/index
+          ~/.cargo/registry/cache
+          ~/.cargo/git/db
+          target/debug
+          third_party/rnnoise
+          third_party/hush
+          third_party/ysfx
+          third_party/driver
+        key: >-
+          ci-${{ runner.os }}-${{ runner.arch }}-${{ steps.environment.outputs.hash }}-${{
+          hashFiles('rust-toolchain.toml', 'Cargo.lock', 'Cargo.toml', 'crates/*/Cargo.toml',
+          '.cargo/**', '.github/workflows/ci.yml', '.github/actions/setup/action.yml',
+          'scripts/build-rnnoise.sh', 'scripts/build-hush.sh', 'scripts/fetch-ysfx.sh',
+          'scripts/patches/**', 'crates/otozane-plugins/patches/**', 'scripts/build-driver.sh',
+          'packaging/macos/driver/**') }}
+
+    - name: Build native dependencies
+      if: github.event_name == 'push' || steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == Linux ]]; then
+          scripts/build-rnnoise.sh third_party/rnnoise --enable-x86-rtcd
+        else
+          scripts/build-rnnoise.sh third_party/rnnoise
+          scripts/build-driver.sh third_party/driver
+        fi
+        scripts/build-hush.sh third_party/hush
+        scripts/fetch-ysfx.sh
