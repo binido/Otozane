@@ -5,7 +5,7 @@ description: Select and run Otozane verification for DSP, device routing and lif
 
 # Verify Otozane audio
 
-1. Choose a test that can distinguish the intended behavior from the previous behavior. Run it before the workspace suite when changing shared engine, IPC, or profile code. Use [Development](../../../DEVELOPMENT.md) for setup and commands.
+1. Choose a test that can distinguish the intended behavior from the previous behavior. Run it before the workspace suite when changing shared engine, IPC, or profile code. Use [Development](../../../docs/development.md) for setup and commands.
 2. Select additional checks by the path the change exercises.
    - Use deterministic mono and stereo signals for DSP and chain edits. Check the affected behavior across block sizes, bypass latency, and preservation of processor state on reorder as applicable.
    - For routing and lifecycle changes, run the affected platform's smoke test. For mute, disconnect, or stop-on-close, keep one recording open across the transition and check recovery. Use the actual audio backend before claiming device coverage.

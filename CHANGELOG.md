@@ -292,7 +292,7 @@ for the tagged version as the GitHub release notes and fails if it is missing.
 
 - Building from source now needs `cmake` and `scripts/fetch-ysfx.sh` for JSFX
   support. Without the ysfx sources Otozane builds without JSFX. See
-  [DEVELOPMENT.md](DEVELOPMENT.md).
+  [docs/development.md](docs/development.md).
 
 **Full diff**: https://github.com/binido/Otozane/compare/v0.4.0...v0.4.1
 
@@ -337,7 +337,7 @@ Not available on macOS yet: VST3 plugins.
   moved into `otozane-core`.
 - Building on macOS: `scripts/build-rnnoise.sh`, `scripts/build-hush.sh`,
   `scripts/build-driver.sh`, then `cargo build --release` and
-  `scripts/package-macos.sh`. See [DEVELOPMENT.md](DEVELOPMENT.md).
+  `scripts/package-macos.sh`. See [docs/development.md](docs/development.md).
 - `scripts/ipc.py` finds the service socket on macOS.
 
 **Full diff**: https://github.com/binido/Otozane/compare/v0.3.0...v0.4.0

@@ -28,7 +28,7 @@ The project is 43 days old. The first parts can reach six months of inactivity o
 | Installation | Files for Linux packages, the macOS app, and the macOS virtual microphone driver. [packaging/](packaging/) | live (25 Nov) | 2026-12-19 | `active` |
 | Build and checks | Scripts to build packages, fixture bundles, and audio/profile checks on Linux and macOS, plus cross-platform PR CI. [scripts/](scripts/) | live (4 Dec) | 2026-12-25 | `active` |
 | Build inputs | Workspace members, pinned Rust toolchain, and locked dependency versions. [Cargo.toml](Cargo.toml), [Cargo.lock](Cargo.lock), [rust-toolchain.toml](rust-toolchain.toml) | live (4 Dec) | 2026-12-23 | `active` |
-| Architecture, docs, and agent guides | Explains audio flow, build/test setup, and agent skills and rules. [ARCHITECTURE.md](ARCHITECTURE.md), [DEVELOPMENT.md](DEVELOPMENT.md), [AGENTS.md](AGENTS.md), [.agents/](.agents/), [CLAUDE.md](CLAUDE.md) | live (4 Dec) | 2026-12-24 | `active` |
+| Architecture, docs, and agent guides | Explains audio flow, build/test setup, and agent skills and rules. [docs/architecture.md](docs/architecture.md), [docs/development.md](docs/development.md), [AGENTS.md](AGENTS.md), [.agents/](.agents/), [CLAUDE.md](CLAUDE.md) | live (4 Dec) | 2026-12-24 | `active` |
 | Project plan | Tracks completed milestones and remaining work. [PLAN.md](PLAN.md) | not checked | 2026-12-19 | `active` |
 | Third-party components | Lists third-party components and their licenses. [THIRD_PARTY.md](THIRD_PARTY.md) | not checked | 2026-12-11 | `active` |
 | Audit record | Validated findings, fixes, coverage, and validation results from the 2026-11-25 audit. [audit/](audit/) | built - not shipped (25 Nov) | 2026-11-25 | `active` |

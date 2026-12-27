@@ -13,7 +13,7 @@ fn fixture(name: &str) -> Option<PathBuf> {
     if !path.exists() {
         assert!(
             std::env::var_os("OTOZANE_REQUIRE_TEST_FIXTURES").is_none(),
-            "missing CLAP fixture {}; see DEVELOPMENT.md",
+            "missing CLAP fixture {}; see docs/development.md",
             path.display()
         );
         eprintln!("skipped: {}", path.display());
