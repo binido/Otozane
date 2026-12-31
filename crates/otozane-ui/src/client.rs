@@ -1124,10 +1124,12 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("slow.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let server_socket = socket.clone();
         let start = Instant::now();
         let thread = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(4200));
+            // Bind after startup so a successful write cannot go to an expired request.
+            let listener = UnixListener::bind(server_socket).unwrap();
             let response = serde_json::to_string(&ready_status()).unwrap();
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
