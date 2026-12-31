@@ -6,7 +6,7 @@ use crate::theme;
 use crate::widgets::{self, icon, icon_text};
 use egui::{Margin, RichText, Stroke, Ui};
 use otozane_core::config::{EffectConfig, PluginRef, next_id};
-use otozane_core::effects::{EffectKind, eq, hush};
+use otozane_core::effects::{EffectKind, hush};
 use otozane_core::param::{ParamKind, ParamSpec};
 use otozane_core::protocol::{EffectInfo, Request};
 
@@ -330,7 +330,7 @@ fn params(app: &mut App, ui: &mut Ui, i: usize) {
     let values = app.chain[i].values();
     let mut changes = Vec::new();
     if kind == EffectKind::Equalizer {
-        eq_editor(ui, id, &values, &mut changes);
+        crate::equalizer::editor(app, ui, id, &values, &mut changes);
     } else {
         for (spec, &v) in kind.params().iter().zip(&values) {
             let mut v = v;
@@ -586,106 +586,6 @@ fn plugin_params(app: &mut App, ui: &mut Ui, i: usize, info: &EffectInfo) {
     }
 }
 
-/// Equalizer: frequency response curve and one row per band.
-fn eq_editor(ui: &mut Ui, id: u64, values: &[f32], changes: &mut Vec<(&'static str, f32)>) {
-    const TYPE_LABELS: &[&str] = &[
-        eq::TYPES[0],
-        eq::TYPES[1],
-        eq::TYPES[2],
-        eq::TYPES[3],
-        "Low pass (cuts highs)",
-        "High pass (cuts lows)",
-    ];
-    const TYPE_WIDTH: f32 = 156.0;
-
-    let p = theme::current(ui.ctx());
-    let sr = otozane_core::SAMPLE_RATE as f32;
-    let (rect, _) = ui.allocate_exact_size(
-        egui::vec2(ui.available_width(), 160.0),
-        egui::Sense::hover(),
-    );
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, 10.0, ui.visuals().extreme_bg_color);
-    let x_of = |f: f32| rect.left() + rect.width() * (f / 20.0).log10() / 3.0;
-    let y_of =
-        |db: f32| rect.center().y - db.clamp(-24.0, 24.0) / 24.0 * (rect.height() / 2.0 - 6.0);
-    let grid = Stroke::new(1.0, p.border);
-    for f in [100.0f32, 1000.0, 10000.0] {
-        painter.vline(x_of(f), rect.y_range(), grid);
-        let label = if f >= 1000.0 {
-            format!("{}k", f / 1000.0)
-        } else {
-            format!("{f}")
-        };
-        painter.text(
-            egui::pos2(x_of(f) + 4.0, rect.bottom() - 4.0),
-            egui::Align2::LEFT_BOTTOM,
-            label,
-            egui::FontId::proportional(11.0),
-            p.text_weak,
-        );
-    }
-    for db in [-12.0, 12.0] {
-        painter.hline(rect.x_range(), y_of(db), grid);
-    }
-    painter.hline(rect.x_range(), y_of(0.0), Stroke::new(1.0, p.text_weak));
-    let points: Vec<egui::Pos2> = (0..=200)
-        .map(|k| {
-            let f = 20.0 * 1000f32.powf(k as f32 / 200.0);
-            egui::pos2(x_of(f), y_of(eq::response_db(values, f, sr)))
-        })
-        .collect();
-    painter.add(egui::Shape::line(points, Stroke::new(2.0, p.accent_bg)));
-    ui.add_space(6.0);
-
-    let specs = EffectKind::Equalizer.params();
-    // The grid scrolls sideways when the card cannot fit the minimum slider widths.
-    let slider_w = ((ui.available_width() - TYPE_WIDTH - 304.0) / 3.0).clamp(60.0, 110.0);
-    egui::ScrollArea::horizontal()
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .id_salt(("eq-scroll", id))
-        .show(ui, |ui| {
-            egui::Grid::new(("eq", id))
-                .num_columns(5)
-                .spacing([12.0, 6.0])
-                .min_col_width(0.0)
-                .show(ui, |ui| {
-                    for h in ["", "Type", "Frequency", "Gain", "Q"] {
-                        ui.label(RichText::new(h).small().weak());
-                    }
-                    ui.end_row();
-                    for (b, (band, vals)) in specs
-                        .as_chunks::<4>()
-                        .0
-                        .iter()
-                        .zip(values.as_chunks::<4>().0)
-                        .enumerate()
-                    {
-                        ui.label(format!("{}", b + 1));
-                        let on = vals[0].round() as i32 != 0;
-                        let has_gain = matches!(vals[0].round() as i32, 1..=3);
-                        for (k, (&spec, &v)) in band.iter().zip(vals).enumerate() {
-                            let spec = if k == 0 {
-                                spec.choice(TYPE_LABELS)
-                            } else {
-                                spec
-                            };
-                            let mut v = v;
-                            let enabled = k == 0 || (on && (k != 2 || has_gain));
-                            ui.add_enabled_ui(enabled, |ui| {
-                                ui.spacing_mut().slider_width = slider_w;
-                                ui.spacing_mut().combo_width = TYPE_WIDTH;
-                                if param(ui, &spec, &mut v, id) {
-                                    changes.push((spec.key, v));
-                                }
-                            });
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
-}
-
 fn param(ui: &mut Ui, spec: &ParamSpec, v: &mut f32, id: u64) -> bool {
     match spec.kind {
         ParamKind::Continuous | ParamKind::Logarithmic => {
@@ -782,6 +682,65 @@ mod tests {
             active_profile: "Default".into(),
             diagnostics: Diagnostics::default(),
         }
+    }
+
+    #[test]
+    fn double_click_adds_a_band_and_drag_updates_its_parameters() {
+        let st = status_for(
+            vec![EffectConfig::new(1, EffectKind::Equalizer)],
+            vec![EffectInfo::default()],
+        );
+        let (mut app, _rx) = App::for_test(st);
+        let ctx = egui::Context::default();
+        let render = |app: &mut App, events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.set_width(690.0);
+                    params(app, ui, 0);
+                },
+            );
+            out.textures_delta.clear();
+        };
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            pressed,
+            button: egui::PointerButton::Primary,
+            modifiers: egui::Modifiers::NONE,
+        };
+        render(&mut app, vec![]);
+        let start = egui::pos2(300.0, 90.0);
+        for _ in 0..2 {
+            render(
+                &mut app,
+                vec![egui::Event::PointerMoved(start), button(start, true)],
+            );
+            render(&mut app, vec![button(start, false)]);
+        }
+        let added = app.chain[0].values();
+        assert_eq!(added[20], 1.0);
+        assert!(added[22] > 0.0);
+        let end = start + egui::vec2(80.0, 100.0);
+        render(&mut app, vec![button(start, true)]);
+        render(&mut app, vec![egui::Event::PointerMoved(end)]);
+        render(&mut app, vec![button(end, false)]);
+        let moved = app.chain[0].values();
+        assert!(moved[21] > added[21] && moved[22] < added[22]);
+        assert_eq!(moved[..20], added[..20]);
+        render(
+            &mut app,
+            vec![egui::Event::MouseWheel {
+                unit: egui::MouseWheelUnit::Point,
+                delta: egui::vec2(0.0, 5.0),
+                phase: egui::TouchPhase::Move,
+                source: egui::MouseWheelSource::Unknown,
+                modifiers: egui::Modifiers::NONE,
+            }],
+        );
+        assert!(app.chain[0].values()[23] > moved[23]);
     }
 
     #[test]

@@ -63,6 +63,8 @@ pub enum Connection {
 }
 
 pub struct State {
+    pub spectrum_requests: std::collections::HashSet<u64>,
+    pub spectra: std::collections::HashMap<u64, Vec<[f32; 2]>>,
     pub connection: Connection,
     pub status: Option<Status>,
     pub profiles: Vec<String>,
@@ -104,6 +106,8 @@ impl ServiceClient {
             stop_on_close_unconfirmed: false,
             login_start: None,
             messages: Vec::new(),
+            spectrum_requests: Default::default(),
+            spectra: Default::default(),
         }));
         let st = state.clone();
         let start_on_open = stop_on_close && std::env::var_os("OTOZANE_SCREENSHOT").is_none();
@@ -146,6 +150,8 @@ impl ServiceClient {
             stop_on_close_unconfirmed: false,
             login_start: None,
             messages: Vec::new(),
+            spectrum_requests: Default::default(),
+            spectra: Default::default(),
         }));
         (
             Self {
@@ -263,6 +269,8 @@ fn run(rx: Receiver<Command>, state: Arc<Mutex<State>>, ctx: egui::Context, star
                 let mut s = state.lock().unwrap();
                 s.connection = Connection::Disconnected(err.to_string());
                 s.status = None;
+                s.spectra.clear();
+                s.spectrum_requests.clear();
             }
             Err(e) => state.lock().unwrap().connection = Connection::Disconnected(e.to_string()),
         }
@@ -295,6 +303,7 @@ fn session(
     state: &Arc<Mutex<State>>,
     ctx: &egui::Context,
 ) -> std::io::Result<()> {
+    let mut supports_spectrum = true;
     let mut last_profiles = Instant::now() - Duration::from_secs(10);
     let handle = |resp: Response| -> std::io::Result<()> {
         let mut s = state.lock().unwrap();
@@ -305,6 +314,9 @@ fn session(
                     s.stop_on_close_unconfirmed = false;
                 }
                 s.status = Some(*st);
+            }
+            Response::Spectrum { id, bins } => {
+                s.spectra.insert(id, bins);
             }
             Response::Profiles { names } => s.profiles = names,
             Response::Plugins(list) => s.plugins = *list,
@@ -362,6 +374,24 @@ fn session(
             last_profiles = Instant::now();
         }
         handle(client.request(&Request::Status)?)?;
+        let ids = {
+            let mut s = state.lock().unwrap();
+            let ids = std::mem::take(&mut s.spectrum_requests);
+            s.spectra.retain(|id, _| ids.contains(id));
+            ids
+        };
+        if supports_spectrum {
+            for id in ids {
+                let response = client.request(&Request::Spectrum { id })?;
+                if matches!(response, Response::Error { .. }) {
+                    // Older services do not implement spectrum requests.
+                    state.lock().unwrap().spectra.clear();
+                    supports_spectrum = false;
+                    break;
+                }
+                handle(response)?;
+            }
+        }
         ctx.request_repaint();
     }
 }
@@ -1094,10 +1124,12 @@ mod tests {
 
         let dir = tempfile::tempdir().unwrap();
         let socket = dir.path().join("slow.sock");
-        let listener = UnixListener::bind(&socket).unwrap();
+        let server_socket = socket.clone();
         let start = Instant::now();
         let thread = std::thread::spawn(move || {
             std::thread::sleep(Duration::from_millis(4200));
+            // Bind after startup so a successful write cannot go to an expired request.
+            let listener = UnixListener::bind(server_socket).unwrap();
             let response = serde_json::to_string(&ready_status()).unwrap();
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();

@@ -61,9 +61,14 @@ Linked peak-detecting noise gate with **3 dB** hysteresis between opening and cl
 
 ## Equalizer (`equalizer`)
 
-Five-band parametric equalizer using RBJ biquad filters. Filter state is cleared when a band is switched off so re-enabling it never pops.
+The equalizer has 16 RBJ biquad bands. The first five keep their original defaults. Bands 6–16 start off, so existing profiles retain their sound.
 
-Each band `N` (`1` through `5`) exposes four parameters:
+- Drag a numbered point to change frequency and gain. Scroll over it to adjust Q. Pass filters only move horizontally.
+- Double-click an empty spot to add a peak filter, or use **+ Band**. **Remove** switches the selected band off and clears its filter state. **Reset** restores all 16 defaults.
+- Use the band menu to select overlapping points. Choose the filter type and click a numeric field to enter an exact value.
+- **Before** and **After** show the live spectra at this effect's input and output. The solid response curve uses the gain scale on the left. The spectra span −90 to 0 dBFS from bottom to top. **Expand** increases the graph height.
+
+Each band `N` (`1` through `16`) exposes four parameters:
 
 | Key | UI label | Range | Unit | Scale |
 | --- | --- | --- | --- | --- |
@@ -83,6 +88,7 @@ Each band `N` (`1` through `5`) exposes four parameters:
 | Band 3 (`b3_*`) | Peak (`1`) | `1000.0 Hz` |
 | Band 4 (`b4_*`) | Peak (`1`) | `4000.0 Hz` |
 | Band 5 (`b5_*`) | High shelf (`3`) | `8000.0 Hz` |
+| Bands 6–16 | Off (`0`) | `1000.0 Hz` |
 
 ## Compressor (`compressor`)
 

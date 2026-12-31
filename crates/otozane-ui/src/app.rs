@@ -214,6 +214,12 @@ impl App {
         }
     }
 
+    pub(crate) fn spectrum(&self, id: u64) -> Vec<[f32; 2]> {
+        let mut state = self.client.state.lock().unwrap();
+        state.spectrum_requests.insert(id);
+        state.spectra.get(&id).cloned().unwrap_or_default()
+    }
+
     pub fn send(&mut self, req: Request) {
         match &req {
             Request::RenameProfile { from, to } => {

@@ -1,10 +1,10 @@
-//! Five-band parametric equalizer.
+//! 16-band parametric equalizer.
 
 use super::Processor;
 use crate::dsp::{Biquad, Coefs, FilterType};
 use crate::param::ParamSpec;
 
-pub const BANDS: usize = 5;
+pub const BANDS: usize = 16;
 pub const TYPES: &[&str] = &[
     "Off",
     "Peak",
@@ -73,6 +73,17 @@ static SPECS: [ParamSpec; BANDS * PER_BAND] = flatten([
     band!("3", 1.0, 1000.0),
     band!("4", 1.0, 4000.0),
     band!("5", 3.0, 8000.0),
+    band!("6", 0.0, 1000.0),
+    band!("7", 0.0, 1000.0),
+    band!("8", 0.0, 1000.0),
+    band!("9", 0.0, 1000.0),
+    band!("10", 0.0, 1000.0),
+    band!("11", 0.0, 1000.0),
+    band!("12", 0.0, 1000.0),
+    band!("13", 0.0, 1000.0),
+    band!("14", 0.0, 1000.0),
+    band!("15", 0.0, 1000.0),
+    band!("16", 0.0, 1000.0),
 ]);
 pub const PARAMS: &[ParamSpec] = &SPECS;
 

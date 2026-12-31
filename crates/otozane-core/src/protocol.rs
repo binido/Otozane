@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 #[serde(tag = "cmd", rename_all = "snake_case")]
 pub enum Request {
     Status,
+    Spectrum {
+        id: u64,
+    },
     Start,
     SetStopOnClose {
         enabled: bool,
@@ -88,6 +91,7 @@ pub enum Response {
     Stopped,
     Error { message: String },
     Status(Box<Status>),
+    Spectrum { id: u64, bins: Vec<[f32; 2]> },
     Profiles { names: Vec<String> },
     Plugins(Box<PluginList>),
     Profile { name: String, profile: Profile },

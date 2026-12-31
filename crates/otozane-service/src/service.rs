@@ -415,6 +415,10 @@ impl Service {
     pub fn handle(&mut self, req: Request) -> Response {
         match req {
             Request::Status => Response::Status(Box::new(self.status())),
+            Request::Spectrum { id } => Response::Spectrum {
+                id,
+                bins: self.ctl.spectrum(id),
+            },
             Request::Start => Response::Ok,
             Request::SetStopOnClose { enabled } => {
                 let mut settings = self.settings.clone();
@@ -788,6 +792,56 @@ mod tests {
             .processing_enabled
             .store(settings.processing_enabled, Ordering::Relaxed);
         (Service::new_headless(ctl, store, settings), eng)
+    }
+
+    #[test]
+    fn spectrum_tracks_the_last_eq_band_and_preserves_legacy_profiles() {
+        for channels in [1, 2] {
+            let dir = TempDir::new("spectrum");
+            let (mut svc, mut eng) = headless_service(dir.path(), channels);
+            let mut cfg = EffectConfig::new(42, EffectKind::Equalizer);
+            cfg.params.clear();
+            cfg.params.insert("b3_gain".into(), -2.0);
+            let values = cfg.values();
+            assert!(values[20..].as_chunks::<4>().0.iter().all(|b| b[0] == 0.0));
+            assert_ok(svc.handle(Request::SetChain {
+                chain: vec![cfg.clone()],
+            }));
+            eng.pump();
+            eng.pump();
+            for (key, value) in [("b16_freq", 1500.0), ("b16_gain", 6.0), ("b16_type", 1.0)] {
+                assert_ok(svc.handle(Request::SetParam {
+                    id: 42,
+                    key: key.into(),
+                    value,
+                }));
+            }
+            let request: Request = serde_json::from_str(r#"{"cmd":"spectrum","id":42}"#).unwrap();
+            svc.handle(request.clone());
+            let mut samples: Vec<_> = (0..2048)
+                .flat_map(|i| {
+                    let v = 0.25 * (std::f32::consts::TAU * i as f32 / 32.0).sin();
+                    [v, -v].into_iter().take(channels as usize)
+                })
+                .collect();
+            for chunk in samples.chunks_mut(127 * channels as usize) {
+                eng.process_interleaved(chunk, channels as usize);
+            }
+            let json = serde_json::to_string(&svc.handle(request)).unwrap();
+            let Response::Spectrum { id: 42, bins } = serde_json::from_str(&json).unwrap() else {
+                panic!()
+            };
+            let [dry, wet] = bins[64];
+            assert!((dry + 12.04).abs() < 0.1);
+            let expected = otozane_core::effects::eq::response_db(&values, 1500.0, 48000.0) + 6.0;
+            assert!((wet - dry - expected).abs() < 0.1);
+            assert_ok(svc.handle(Request::SaveProfileAs { name: "EQ".into() }));
+            let saved = get_profile(&mut svc, "EQ");
+            assert_eq!(saved.chain[0].values()[10], -2.0);
+            assert_eq!(saved.chain[0].values()[62], 6.0);
+            assert_ok(svc.handle(Request::SetChain { chain: vec![cfg] }));
+            assert_eq!(svc.ctl.values(42), values);
+        }
     }
 
     fn gain_slot(id: u64, db: f32) -> EffectConfig {

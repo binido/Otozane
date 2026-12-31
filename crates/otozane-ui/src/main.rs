@@ -10,6 +10,7 @@ mod client;
 #[cfg(target_os = "macos")]
 mod driver;
 mod effects;
+mod equalizer;
 #[allow(dead_code)] // generated table, not every icon is used yet
 mod icons;
 #[cfg(target_os = "macos")]
