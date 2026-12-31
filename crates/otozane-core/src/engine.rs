@@ -40,6 +40,7 @@ pub struct EngineShared {
 }
 
 struct Slot {
+    tap: Option<crate::spectrum::Tap>,
     shared: Arc<SlotShared>,
     processor: Box<dyn Processor>,
     values: Vec<f32>,
@@ -58,6 +59,7 @@ impl Slot {
         let latency = processor.latency();
         let enabled = shared.enabled.load(Ordering::Relaxed);
         Self {
+            tap: None,
             values: vec![0.0; shared.params.len()],
             shared,
             processor,
@@ -228,6 +230,11 @@ impl Engine {
             for slot in self.chain.slots.iter_mut().flatten() {
                 slot.process(&mut planes[..ch], master);
                 sanitize(&mut planes[..ch]);
+                if let Some(tap) = &mut slot.tap
+                    && slot.mix > 0.0
+                {
+                    tap.capture(&slot.dry, &planes[..ch]);
+                }
             }
             for (i, frame) in chunk.chunks_exact_mut(ch).enumerate() {
                 for (s, plane) in frame.iter_mut().zip(&self.planes) {
@@ -269,6 +276,7 @@ pub type Factory<'a> = dyn FnMut(&EffectConfig) -> Result<External, String> + 'a
 
 /// Controller-side bookkeeping for one chain slot.
 struct SlotInfo {
+    analyzer: Option<crate::spectrum::Analyzer>,
     shared: Arc<SlotShared>,
     plugin: Option<crate::config::PluginRef>,
     params: Arc<[ParamDesc]>,
@@ -404,8 +412,9 @@ impl Controller {
             let info = match existing {
                 Some(i) => {
                     next.slots.push(None);
-                    let old = &self.slots[i];
+                    let old = &mut self.slots[i];
                     SlotInfo {
+                        analyzer: old.analyzer.take(),
                         shared: old.shared.clone(),
                         plugin: old.plugin.clone(),
                         params: old.params.clone(),
@@ -452,8 +461,15 @@ impl Controller {
                         meter: AtomicF32::default(),
                     });
                     let latency = processor.latency();
-                    next.slots.push(Some(Slot::new(shared.clone(), processor)));
+                    let mut slot = Slot::new(shared.clone(), processor);
+                    let analyzer = (cfg.kind == EffectKind::Equalizer).then(|| {
+                        let (tap, analyzer) = crate::spectrum::pair();
+                        slot.tap = Some(tap);
+                        analyzer
+                    });
+                    next.slots.push(Some(slot));
                     SlotInfo {
+                        analyzer,
                         shared,
                         plugin: cfg.plugin.clone(),
                         params: params.into(),
@@ -463,7 +479,12 @@ impl Controller {
                 }
             };
             info.shared.enabled.store(cfg.enabled, Ordering::Relaxed);
-            let current: Vec<f32> = info.shared.params.iter().map(|a| a.load()).collect();
+            // Older EQ profiles omit bands 6–16. Never inherit them from the last profile.
+            let current: Vec<f32> = if cfg.kind == EffectKind::Equalizer {
+                Vec::new()
+            } else {
+                info.shared.params.iter().map(|a| a.load()).collect()
+            };
             for (a, v) in info
                 .shared
                 .params
@@ -485,6 +506,14 @@ impl Controller {
             Ordering::Relaxed,
         );
         Ok(())
+    }
+
+    pub fn spectrum(&mut self, id: u64) -> Vec<[f32; 2]> {
+        self.slots
+            .iter_mut()
+            .find(|s| s.shared.id == id)
+            .and_then(|s| s.analyzer.as_mut())
+            .map_or_else(Vec::new, |a| a.read(self.channels))
     }
 
     fn slot(&self, id: u64) -> Result<&SlotInfo, ControlError> {
@@ -921,6 +950,25 @@ mod tests {
             "the restored state reaches the factory"
         );
         ctl.collect_garbage();
+    }
+
+    #[test]
+    fn full_analyzer_queue_does_not_change_audio_and_recovers_after_reorder() {
+        let (mut ctl, mut eng) = new(48000.0, 1);
+        let eq = EffectConfig::new(1, EffectKind::Equalizer);
+        let gain = gain_cfg(2, 0.0);
+        ctl.set_chain(&[eq.clone(), gain.clone()], &mut no_plugins)
+            .unwrap();
+        let mut audio = vec![0.125; 8192];
+        eng.process_interleaved(&mut audio, 1);
+        assert!(audio.iter().all(|&sample| sample == 0.125));
+        assert!(ctl.spectrum(1).is_empty());
+        ctl.set_chain(&[gain, eq], &mut no_plugins).unwrap();
+        eng.process_interleaved(&mut audio[..2048], 1);
+        let bins = ctl.spectrum(1);
+        assert_eq!(bins.len(), 1024);
+        assert!(bins.iter().all(|pair| pair[0] == pair[1]));
+        assert!(ctl.spectrum(2).is_empty());
     }
 
     #[test]

@@ -88,7 +88,7 @@ See [Installation and updates](docs/installation.md) for full macOS driver manag
 
 ## Capabilities
 
-- **Built-in effects**: RNNoise noise suppression (with optional voice-activity gate), Hush neural noise and competing-speaker suppression, Gain, Noise Gate, 5-band parametric Equalizer, Compressor, and lookahead Limiter. See [Built-in effects](docs/effects.md).
+- **Built-in effects**: RNNoise noise suppression (with optional voice-activity gate), Hush neural noise and competing-speaker suppression, Gain, Noise Gate, 16-band parametric Equalizer with a live spectrum, Compressor, and lookahead Limiter. See [Built-in effects](docs/effects.md).
 - **Third-party plugins**: Native VST3, CLAP, LV2, LADSPA 1.1, JSFX (via ysfx), and macOS Audio Units (AUv2). Plugins are scanned in isolated helper processes, parameters and supported state persist in profiles, and missing plugins stay preserved as pass-through cards. See [Plugins](docs/plugins.md).
 - **Live effect chain**: Reorder effects without resetting state, adjust parameters live, and bypass individual effects click-free with latency-aligned dry audio and zero CPU use when bypassed.
 - **Modes and monitoring**: Switch between **On**, **No effects** (passthrough), and **Muted** (stops capture and outputs digital silence). Enable **Listen to myself** (`Otozane Monitor`) with headphones to hear your processed voice as apps receive it.

@@ -114,7 +114,9 @@ flowchart LR
 
 ## Built-in DSP and Hush worker
 
-Built-in effects implement `effects::Processor` (`process`, `latency`, `meter`) and declare static `ParamSpec` metadata from which the UI renders controls automatically (Equalizer adds a custom frequency-response plot).
+Built-in effects implement `effects::Processor` (`process`, `latency`, `meter`) and declare static `ParamSpec` metadata from which the UI renders controls automatically (Equalizer adds an interactive response plot).
+
+Each equalizer taps aligned dry and processed frames into a preallocated 4096-frame SPSC queue. The callback skips frames when full. On a spectrum request the controller analyzes the latest 2048 frames with a Hann window and takes the larger channel magnitude per bin. Only levels cross IPC. The desktop client requests data for visible plots with at least one spectrum enabled.
 
 ### Hush architecture (`crates/otozane-core/src/effects/hush.rs`)
 

@@ -63,6 +63,8 @@ pub enum Connection {
 }
 
 pub struct State {
+    pub spectrum_requests: std::collections::HashSet<u64>,
+    pub spectra: std::collections::HashMap<u64, Vec<[f32; 2]>>,
     pub connection: Connection,
     pub status: Option<Status>,
     pub profiles: Vec<String>,
@@ -104,6 +106,8 @@ impl ServiceClient {
             stop_on_close_unconfirmed: false,
             login_start: None,
             messages: Vec::new(),
+            spectrum_requests: Default::default(),
+            spectra: Default::default(),
         }));
         let st = state.clone();
         let start_on_open = stop_on_close && std::env::var_os("OTOZANE_SCREENSHOT").is_none();
@@ -146,6 +150,8 @@ impl ServiceClient {
             stop_on_close_unconfirmed: false,
             login_start: None,
             messages: Vec::new(),
+            spectrum_requests: Default::default(),
+            spectra: Default::default(),
         }));
         (
             Self {
@@ -295,6 +301,7 @@ fn session(
     state: &Arc<Mutex<State>>,
     ctx: &egui::Context,
 ) -> std::io::Result<()> {
+    let mut supports_spectrum = true;
     let mut last_profiles = Instant::now() - Duration::from_secs(10);
     let handle = |resp: Response| -> std::io::Result<()> {
         let mut s = state.lock().unwrap();
@@ -305,6 +312,9 @@ fn session(
                     s.stop_on_close_unconfirmed = false;
                 }
                 s.status = Some(*st);
+            }
+            Response::Spectrum { id, bins } => {
+                s.spectra.insert(id, bins);
             }
             Response::Profiles { names } => s.profiles = names,
             Response::Plugins(list) => s.plugins = *list,
@@ -362,6 +372,23 @@ fn session(
             last_profiles = Instant::now();
         }
         handle(client.request(&Request::Status)?)?;
+        let ids = {
+            let mut s = state.lock().unwrap();
+            let ids = std::mem::take(&mut s.spectrum_requests);
+            s.spectra.retain(|id, _| ids.contains(id));
+            ids
+        };
+        if supports_spectrum {
+            for id in ids {
+                let response = client.request(&Request::Spectrum { id })?;
+                if matches!(response, Response::Error { .. }) {
+                    // Older services do not implement spectrum requests.
+                    supports_spectrum = false;
+                    break;
+                }
+                handle(response)?;
+            }
+        }
         ctx.request_repaint();
     }
 }

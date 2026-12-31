@@ -16,6 +16,7 @@ Requests are internally tagged with `"cmd"` (`snake_case`).
 
 | `cmd` | Parameters | Persistence / Behavior |
 | --- | --- | --- |
+| `spectrum` | `id: u64` | Read the latest input and output spectra of one equalizer. |
 | `status` | — | Returns `Response::Status` snapshot; resets peak meters accumulated since the previous `status` call. |
 | `start` | — | On Linux in `Holding` state (after `shutdown` with `stop_on_close = true`), restarts processing and returns `ok`. Returns `ok` if already active. |
 | `shutdown` | — | Flushes pending config/profile changes and stops processing. Exits the service unless on Linux with `stop_on_close = true` (which transitions to `Holding` to keep the PipeWire node alive). |
@@ -48,6 +49,7 @@ Responses are internally tagged with `"type"` (`snake_case`):
 | `ok` | — | Request succeeded. |
 | `stopped` | — | Service is shutting down or in Linux `Holding` state (any command except `start`). |
 | `error` | `message: string` | Request failed or JSON was invalid. |
+| `spectrum` | `id`, `bins` | 1024 pairs of before/after levels in dBFS, or an empty array while priming or unavailable. Bin `i` represents `i × 48000 / 2048` Hz. Reads drain the analysis queue shared by clients. |
 | `status` | All `Status` fields (flattened) | Full runtime snapshot. |
 | `profiles` | `names: string[]` | Sorted list of saved profile names. |
 | `plugins` | `scanning`, `dirs`, `plugins`, `errors` | Plugin discovery state and entries (`PluginList`). |

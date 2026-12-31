@@ -25,6 +25,7 @@ Resolved versions are pinned in [`Cargo.lock`](Cargo.lock).
 | [eframe / egui](https://github.com/emilk/egui) (`0.37`) | Desktop UI (OpenGL via `glow` on Linux; Metal via `wgpu` on macOS) | MIT OR Apache-2.0 |
 | [ksni](https://github.com/ids1024/ksni) (`0.3`), [zbus](https://github.com/dbus2/zbus) (`5`) | Linux StatusNotifierItem system tray | MIT / Apache-2.0 |
 | [tray-icon](https://github.com/tauri-apps/tray-icon) (`0.26`) | macOS menu bar icon | MIT OR Apache-2.0 |
+| [rustfft](https://github.com/ejmahler/RustFFT) (`6.4`) | Equalizer spectrum analysis on the controller thread | MIT OR Apache-2.0 |
 | [rtrb](https://github.com/mgeier/rtrb) (`0.3`) | Lock-free SPSC ring buffers between audio and control threads | MIT OR Apache-2.0 |
 | [vst3](https://github.com/coupler-rs/vst3-rs) (`0.3`) | VST3 COM interface bindings | MIT OR Apache-2.0 |
 | [clap-sys](https://github.com/micahrj/clap-sys) (`0.6`) | CLAP C ABI bindings | MIT OR Apache-2.0 |
