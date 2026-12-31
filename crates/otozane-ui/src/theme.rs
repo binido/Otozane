@@ -16,6 +16,27 @@ pub enum ThemeChoice {
     Dark,
 }
 
+/// Audio level meter colors for dark and light surfaces.
+#[derive(Clone, Copy)]
+pub struct MeterPalette {
+    pub ok: Color32,
+    pub warn: Color32,
+    pub clip: Color32,
+    pub ok_peak: Color32,
+    pub warn_peak: Color32,
+    pub clip_peak: Color32,
+    pub ok_track: Color32,
+    pub warn_track: Color32,
+    pub clip_track: Color32,
+    pub scale_warn: Color32,
+    pub scale_clip: Color32,
+    pub live_fg: Color32,
+    pub live_bg: Color32,
+    pub clip_fg: Color32,
+    pub clip_bg: Color32,
+    pub clip_border: Color32,
+}
+
 /// Monochrome Material 3 color roles. Field names describe where a color is
 /// used; the M3 role each one maps to is noted next to it.
 #[derive(Clone, Copy)]
@@ -48,7 +69,7 @@ pub struct Palette {
     pub inverse: Color32,
     pub on_inverse: Color32,
     pub error: Color32,
-    pub meter_track: Color32,
+    pub meter: MeterPalette,
 }
 
 const fn rgb(hex: u32) -> Color32 {
@@ -73,7 +94,24 @@ pub fn palette(dark: bool) -> Palette {
             inverse: rgb(0xe6e6e6),
             on_inverse: rgb(0x2a2a2a),
             error: rgb(0xffb4ab),
-            meter_track: rgb(0x2a2a2a),
+            meter: MeterPalette {
+                ok: rgb(0x4fbf8b),
+                warn: rgb(0xe5b55c),
+                clip: rgb(0xe86c6c),
+                ok_peak: rgb(0x98ebc2),
+                warn_peak: rgb(0xffe19c),
+                clip_peak: rgb(0xffb4ab),
+                ok_track: rgb(0x21312a),
+                warn_track: rgb(0x362e20),
+                clip_track: rgb(0x3e2628),
+                scale_warn: rgb(0xd4b882),
+                scale_clip: rgb(0xe88c8c),
+                live_fg: rgb(0xbce8d2),
+                live_bg: rgb(0x1e2e27),
+                clip_fg: rgb(0xffb4ab),
+                clip_bg: rgb(0x4a2325),
+                clip_border: rgb(0x9e4547),
+            },
         }
     } else {
         Palette {
@@ -92,7 +130,24 @@ pub fn palette(dark: bool) -> Palette {
             inverse: rgb(0x2f2f2f),
             on_inverse: rgb(0xf2f2f2),
             error: rgb(0xba1a1a),
-            meter_track: rgb(0xdedede),
+            meter: MeterPalette {
+                ok: rgb(0x238a5b),
+                warn: rgb(0xc68216),
+                clip: rgb(0xc93b3b),
+                ok_peak: rgb(0x135938),
+                warn_peak: rgb(0x8a5406),
+                clip_peak: rgb(0x8f1919),
+                ok_track: rgb(0xd3e3da),
+                warn_track: rgb(0xe6decb),
+                clip_track: rgb(0xebd7d7),
+                scale_warn: rgb(0x8f5e0e),
+                scale_clip: rgb(0xb02a2a),
+                live_fg: rgb(0x195e3d),
+                live_bg: rgb(0xdcece3),
+                clip_fg: rgb(0xa81d1d),
+                clip_bg: rgb(0xf8dada),
+                clip_border: rgb(0xd46363),
+            },
         }
     }
 }

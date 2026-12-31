@@ -446,6 +446,29 @@ impl App {
         }
     }
 
+    fn logo_texture(&mut self, ctx: &egui::Context) -> egui::TextureId {
+        let dark = ctx.global_style().visuals.dark_mode;
+        if self.logo.as_ref().is_none_or(|(d, _)| *d != dark) {
+            // The icon is a dark tile; on a dark surface show it inverted.
+            let icon = crate::icon();
+            let mut rgba = icon.rgba;
+            if dark {
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    for c in &mut px[..3] {
+                        *c = 255 - *c;
+                    }
+                }
+            }
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &rgba,
+            );
+            let tex = ctx.load_texture("logo", img, egui::TextureOptions::LINEAR);
+            self.logo = Some((dark, tex));
+        }
+        self.logo.as_ref().unwrap().1.id()
+    }
+
     fn nav(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         // The sidebar's top strip is part of the title bar.
@@ -459,30 +482,9 @@ impl App {
             // Keeps the logo below the traffic lights.
             ui.add_space(chrome::TRAFFIC_LIGHTS);
         }
+        let logo = self.logo_texture(ui.ctx());
         ui.horizontal(|ui| {
-            let dark = ui.visuals().dark_mode;
-            if self.logo.as_ref().is_none_or(|(d, _)| *d != dark) {
-                // The icon is a dark tile; on a dark sidebar show it inverted.
-                let icon = crate::icon();
-                let mut rgba = icon.rgba;
-                if dark {
-                    for px in rgba.as_chunks_mut::<4>().0 {
-                        for c in &mut px[..3] {
-                            *c = 255 - *c;
-                        }
-                    }
-                }
-                let img = egui::ColorImage::from_rgba_unmultiplied(
-                    [icon.width as usize, icon.height as usize],
-                    &rgba,
-                );
-                let tex = ui
-                    .ctx()
-                    .load_texture("logo", img, egui::TextureOptions::LINEAR);
-                self.logo = Some((dark, tex));
-            }
-            let logo = &self.logo.as_ref().unwrap().1;
-            ui.add(egui::Image::new((logo.id(), egui::vec2(36.0, 36.0))));
+            ui.add(egui::Image::new((logo, egui::vec2(36.0, 36.0))));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(widgets::medium("Otozane").size(17.0));
@@ -594,32 +596,8 @@ impl App {
                 }
             }
 
-            section(ui, "Levels");
-            widgets::meters(
-                ui,
-                &[
-                    ("Input", self.levels.0, self.holds[0].0),
-                    ("Output", self.levels.1, self.holds[1].0),
-                ],
-            );
-            let explanation = match &st.capture {
-                CaptureState::Muted => Some("Choose On or No effects to resume microphone audio."),
-                CaptureState::Starting => Some("Waiting for the first audio from your microphone."),
-                CaptureState::Connecting(_) => {
-                    Some("Levels will appear when the microphone connects.")
-                }
-                CaptureState::WaitingForDevice(Some(_)) => {
-                    Some("Reconnect the microphone or choose another one below.")
-                }
-                CaptureState::WaitingForDevice(None) => Some("Connect a microphone to see levels."),
-                CaptureState::Error(_) => {
-                    Some("Try reconnecting the microphone or choosing another one below.")
-                }
-                CaptureState::Running(_) => None,
-            };
-            if let Some(explanation) = explanation {
-                ui.label(RichText::new(explanation).weak());
-            }
+            ui.add_space(12.0);
+            self.levels_card(ui, &st);
             if !st.virtual_source_ready {
                 let text = if cfg!(target_os = "macos") {
                     "Install Otozane Microphone to use it in other apps."
@@ -664,17 +642,12 @@ impl App {
                         });
                 });
                 widgets::divider(ui);
-                row(
-                    ui,
-                    "Listen to myself",
-                    Some("Use headphones to avoid feedback."),
-                    |ui| {
-                        let mut on = st.monitoring;
-                        if widgets::switch(ui, &mut on).changed() {
-                            self.send(Request::SetMonitor { on });
-                        }
-                    },
-                );
+                row(ui, "Listen to myself", None, |ui| {
+                    let mut on = st.monitoring;
+                    if widgets::switch(ui, &mut on).changed() {
+                        self.send(Request::SetMonitor { on });
+                    }
+                });
             });
             ui.add_space(16.0);
             ui.horizontal(|ui| {
@@ -693,6 +666,82 @@ impl App {
                 self.chain_strip(ui, &st);
             });
         });
+    }
+
+    fn levels_card(&self, ui: &mut Ui, st: &Status) {
+        let p = theme::current(ui.ctx());
+        let muted = st.muted || matches!(st.capture, CaptureState::Muted);
+        let clipping = !muted
+            && matches!(st.capture, CaptureState::Running(_))
+            && (widgets::is_clipping(self.holds[0].0) || widgets::is_clipping(self.holds[1].0));
+
+        widgets::card_frame(ui)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .inner_margin(Margin {
+                left: 18,
+                right: 18,
+                top: 14,
+                bottom: 16,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 12.0;
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    ui.horizontal(|ui| {
+                        ui.label(widgets::medium("Levels").size(16.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (label, dot, fg, bg) = levels_badge(st, clipping, &p);
+                            widgets::status_badge(ui, label, dot, fg, bg);
+                        });
+                    });
+                });
+
+                let well_stroke = if clipping {
+                    p.meter.clip_border
+                } else {
+                    p.border
+                };
+                Frame::new()
+                    .fill(p.window)
+                    .stroke(egui::Stroke::new(1.0, well_stroke))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(Margin {
+                        left: 16,
+                        right: 16,
+                        top: 14,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.scope(|ui| {
+                            if muted {
+                                ui.multiply_opacity(0.45);
+                            }
+                            widgets::meters(
+                                ui,
+                                &[
+                                    widgets::MeterRow {
+                                        label: "Input",
+                                        level: self.levels.0,
+                                        hold: self.holds[0].0,
+                                        emphasized: false,
+                                    },
+                                    widgets::MeterRow {
+                                        label: "Output",
+                                        level: self.levels.1,
+                                        hold: self.holds[1].0,
+                                        emphasized: true,
+                                    },
+                                ],
+                            );
+                        });
+                    });
+
+                if let Some(explanation) = capture_explanation(st, muted) {
+                    ui.label(RichText::new(explanation).small().weak());
+                }
+            });
     }
 
     /// Renders the horizontal signal chain with click-to-bypass effect chips.
@@ -934,54 +983,49 @@ impl App {
 
     fn device_row(&mut self, ui: &mut Ui, st: &Status) {
         let settings = self.page == Page::Settings;
-        row(
-            ui,
-            "Microphone",
-            (!settings).then_some("\u{201c}Automatic\u{201d} follows the system default"),
-            |ui| {
-                let selected = match &st.input_device {
-                    None => "Automatic".to_string(),
-                    Some(name) => device_label(st, Some(name)),
-                };
-                let menu = egui::ComboBox::from_id_salt("device")
-                    .selected_text(selected.as_str())
-                    .width(240.0);
-                let menu = if settings { menu.truncate() } else { menu };
-                let response = menu.show_ui(ui, |ui| {
+        row(ui, "Microphone", None, |ui| {
+            let selected = match &st.input_device {
+                None => "Automatic".to_string(),
+                Some(name) => device_label(st, Some(name)),
+            };
+            let menu = egui::ComboBox::from_id_salt("device")
+                .selected_text(selected.as_str())
+                .width(240.0);
+            let menu = if settings { menu.truncate() } else { menu };
+            let response = menu.show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(st.input_device.is_none(), "Automatic")
+                    .clicked()
+                {
+                    self.send(Request::SetInput { device: None });
+                }
+                for d in &st.devices {
+                    let current = st.input_device.as_deref() == Some(&d.name);
+                    let mut label = d.description.clone();
+                    if d.is_virtual {
+                        label.push_str("  (virtual)");
+                    }
                     if ui
-                        .selectable_label(st.input_device.is_none(), "Automatic")
+                        .selectable_label(current, label)
+                        .on_hover_text(&d.name)
                         .clicked()
                     {
-                        self.send(Request::SetInput { device: None });
-                    }
-                    for d in &st.devices {
-                        let current = st.input_device.as_deref() == Some(&d.name);
-                        let mut label = d.description.clone();
-                        if d.is_virtual {
-                            label.push_str("  (virtual)");
-                        }
-                        if ui
-                            .selectable_label(current, label)
-                            .on_hover_text(&d.name)
-                            .clicked()
-                        {
-                            self.send(Request::SetInput {
-                                device: Some(d.name.clone()),
-                            });
-                        }
-                    }
-                });
-                if settings {
-                    response
-                        .response
-                        .on_hover_text(if st.input_device.is_none() {
-                            "Follows the default physical microphone".to_owned()
-                        } else {
-                            selected
+                        self.send(Request::SetInput {
+                            device: Some(d.name.clone()),
                         });
+                    }
                 }
-            },
-        );
+            });
+            if settings {
+                response
+                    .response
+                    .on_hover_text(if st.input_device.is_none() {
+                        "Follows the default physical microphone".to_owned()
+                    } else {
+                        selected
+                    });
+            }
+        });
     }
 
     fn profiles_page(&mut self, ui: &mut Ui) {
@@ -1142,10 +1186,11 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing.y = 12.0;
         ui.heading("Settings");
         let status = self.status.clone();
-        section(ui, "Audio");
+        ui.add_space(8.0);
+        settings_section_heading(ui, "Audio");
         #[cfg(target_os = "macos")]
         self.driver_settings(ui);
         if let Some(st) = &status {
@@ -1174,7 +1219,7 @@ impl App {
             });
         }
         self.startup_settings(ui);
-        section(ui, "Application");
+        settings_section(ui, "Application");
         row(ui, "Theme", None, |ui| {
             let mut choice = self.settings.theme;
             if widgets::segmented(
@@ -1195,8 +1240,9 @@ impl App {
         if let Some(st) = &status {
             self.diagnostics_section(ui, st);
         }
-        section(ui, "About");
-        if about::section(ui) {
+        ui.add_space(22.0);
+        let logo = self.logo_texture(ui.ctx());
+        if about::section(ui, logo) {
             let state = self.client.state.clone();
             let report_error = move |error| {
                 state.lock().unwrap().messages.push((
@@ -1209,6 +1255,7 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
+        ui.add_space(8.0);
     }
 
     #[cfg(target_os = "macos")]
@@ -1252,10 +1299,17 @@ impl App {
             }
         };
         if needs_attention {
-            ui.label(widgets::medium("Virtual microphone"));
-            controls(ui);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(widgets::medium("Virtual microphone"));
+                controls(ui);
+            });
         } else {
-            ui.collapsing("Virtual microphone", controls);
+            ui.collapsing("Virtual microphone", |ui| {
+                ui.add_space(6.0);
+                controls(ui);
+                ui.add_space(4.0);
+            });
         }
         widgets::divider(ui);
     }
@@ -1302,11 +1356,15 @@ impl App {
                 }
             };
             if ui.available_width() < 520.0 {
-                ui.label("Input sample rate");
-                if let Some(hint) = sub {
-                    ui.label(RichText::new(hint).small().weak());
-                }
-                controls(ui);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label("Input sample rate");
+                    if let Some(hint) = sub {
+                        ui.label(RichText::new(hint).small().weak());
+                    }
+                    ui.add_space(7.0);
+                    controls(ui);
+                });
             } else {
                 row(ui, "Input sample rate", sub.as_deref(), controls);
             }
@@ -1314,7 +1372,7 @@ impl App {
     }
 
     fn startup_settings(&mut self, ui: &mut Ui) {
-        section(ui, "Startup and closing");
+        settings_section(ui, "Startup and closing");
         let pending = self.setting_stop_on_close.is_some();
         let mut stop = self.setting_stop_on_close.unwrap_or(self.stop_on_close);
         let hint = if pending {
@@ -1376,7 +1434,7 @@ impl App {
     }
 
     fn diagnostics_section(&mut self, ui: &mut Ui, st: &Status) {
-        section(ui, "Diagnostics");
+        settings_section(ui, "Diagnostics");
         let running = matches!(st.capture, CaptureState::Running(_));
         let summary = if running {
             format!(
@@ -1391,7 +1449,9 @@ impl App {
                 self.send(Request::Shutdown);
             }
         });
+        widgets::divider(ui);
         ui.collapsing("Audio details", |ui| {
+            ui.add_space(6.0);
             let d = &st.diagnostics;
             let ms = |f: u32| f as f32 * 1000.0 / d.sample_rate.max(1) as f32;
             let capture_rate = if d.capture_sample_rate > 0 {
@@ -1437,13 +1497,13 @@ impl App {
             let col = (ui.available_width() - 24.0) / 2.0;
             egui::Grid::new("diag")
                 .num_columns(2)
-                .spacing([24.0, 10.0])
+                .spacing([24.0, 14.0])
                 .min_col_width(col)
                 .show(ui, |ui| {
                     for pair in items.chunks(2) {
                         for (k, v) in pair {
                             ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.label(RichText::new(*k).small().weak());
                                 ui.label(widgets::medium(v.as_str()));
                             });
@@ -1451,6 +1511,7 @@ impl App {
                         ui.end_row();
                     }
                 });
+            ui.add_space(4.0);
         });
     }
 
@@ -1491,7 +1552,6 @@ impl App {
                 Some(release) => self.release_section(ui, &p, release),
                 None => match &phase {
                     update::Phase::UpToDate => {
-                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(icon(icons::CIRCLE_CHECK, 15.0).color(p.accent));
                             ui.label(RichText::new("You have the latest version.").small());
@@ -1499,7 +1559,6 @@ impl App {
                     }
                     update::Phase::Failed(message) => {
                         widgets::divider(ui);
-                        ui.add_space(6.0);
                         self.error_row(ui, &p, message);
                         if ui.add(widgets::tonal(ui, "Try again")).clicked() {
                             self.updates.check();
@@ -1514,46 +1573,46 @@ impl App {
 
     fn release_section(&mut self, ui: &mut Ui, p: &theme::Palette, release: &update::Release) {
         widgets::divider(ui);
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(widgets::medium(format!(
-                "Version {} is available",
-                release.version
-            )));
-            widgets::badge(ui, "New", p.accent, p.accent_soft);
-        });
-        if !release.notes.trim().is_empty() {
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .id_salt("release_notes")
-                .max_height(160.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(release.notes.trim()).small().weak()).wrap(),
-                    );
-                });
-        }
-        ui.add_space(8.0);
-        let hint = match &release.action {
-            update::Action::ReleasePage { hint } => hint.as_str(),
-            update::Action::Update => {
-                "In-app updates are disabled in Otozane 1.0. Download the latest release from GitHub:"
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.horizontal(|ui| {
+                ui.label(widgets::medium(format!(
+                    "Version {} is available",
+                    release.version
+                )));
+                widgets::badge(ui, "New", p.accent, p.accent_soft);
+            });
+            if !release.notes.trim().is_empty() {
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .id_salt("release_notes")
+                    .max_height(160.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(release.notes.trim()).small().weak())
+                                .wrap(),
+                        );
+                    });
             }
-        };
-        ui.label(RichText::new(hint).small().weak());
-        ui.add_space(4.0);
-        if ui
-            .add(widgets::primary(
-                ui,
-                icon_text(icons::ARROW_UP, "Open release page"),
-            ))
-            .clicked()
-            && let Err(e) = update::open_page(&release.page_url)
-        {
-            self.toast_error(format!("Could not open the release page: {e}"));
-        }
+            let hint = match &release.action {
+                update::Action::ReleasePage { hint } => hint.as_str(),
+                update::Action::Update => {
+                    "In-app updates are disabled in Otozane 1.0. Download the latest release from GitHub:"
+                }
+            };
+            ui.label(RichText::new(hint).small().weak());
+            if ui
+                .add(widgets::primary(
+                    ui,
+                    icon_text(icons::ARROW_UP, "Open release page"),
+                ))
+                .clicked()
+                && let Err(e) = update::open_page(&release.page_url)
+            {
+                self.toast_error(format!("Could not open the release page: {e}"));
+            }
+        });
     }
 
     fn automatic_updates(&mut self, ui: &mut Ui) {
@@ -1608,6 +1667,16 @@ impl App {
     fn toast_error(&mut self, message: String) {
         self.toasts.push((message, Instant::now(), true));
     }
+}
+
+fn settings_section(ui: &mut Ui, label: &str) {
+    ui.add_space(22.0);
+    settings_section_heading(ui, label);
+}
+
+fn settings_section_heading(ui: &mut Ui, label: &str) {
+    ui.label(widgets::medium(label).size(17.0));
+    ui.add_space(2.0);
 }
 
 /// "Last checked just now", from Unix seconds.
@@ -1861,6 +1930,52 @@ impl Drop for App {
     }
 }
 
+fn levels_badge(
+    st: &Status,
+    clipping: bool,
+    p: &theme::Palette,
+) -> (
+    &'static str,
+    Option<egui::Color32>,
+    egui::Color32,
+    egui::Color32,
+) {
+    if st.muted || matches!(st.capture, CaptureState::Muted) {
+        return ("Muted", None, p.text_weak, p.raised);
+    }
+    match &st.capture {
+        CaptureState::Error(_) => ("Error", None, p.meter.clip_fg, p.meter.clip_bg),
+        CaptureState::Starting => ("Starting", None, p.text_weak, p.raised),
+        CaptureState::Connecting(_) => ("Connecting", None, p.text_weak, p.raised),
+        CaptureState::WaitingForDevice(_) => ("Waiting", None, p.text_weak, p.raised),
+        CaptureState::Muted => ("Muted", None, p.text_weak, p.raised),
+        CaptureState::Running(_) if clipping => ("Clip", None, p.meter.clip_fg, p.meter.clip_bg),
+        CaptureState::Running(_) if !st.processing_enabled => {
+            ("No effects", None, p.text_weak, p.raised)
+        }
+        CaptureState::Running(_) => ("Live", Some(p.meter.ok), p.meter.live_fg, p.meter.live_bg),
+    }
+}
+
+fn capture_explanation(st: &Status, muted: bool) -> Option<&'static str> {
+    if muted {
+        return Some("Choose On or No effects to resume microphone audio.");
+    }
+    match &st.capture {
+        CaptureState::Muted => Some("Choose On or No effects to resume microphone audio."),
+        CaptureState::Starting => Some("Waiting for the first audio from your microphone."),
+        CaptureState::Connecting(_) => Some("Levels will appear when the microphone connects."),
+        CaptureState::WaitingForDevice(Some(_)) => {
+            Some("Reconnect the microphone or choose another one below.")
+        }
+        CaptureState::WaitingForDevice(None) => Some("Connect a microphone to see levels."),
+        CaptureState::Error(_) => {
+            Some("Try reconnecting the microphone or choosing another one below.")
+        }
+        CaptureState::Running(_) => None,
+    }
+}
+
 /// Peak hold: jumps to a higher level, stays put for 1.5 s, then falls at
 /// the meter's decay rate.
 fn peak_hold(hold: (f32, Instant), level: f32, now: Instant, decay: f32) -> (f32, Instant) {
@@ -2066,7 +2181,7 @@ mod tests {
             "Connecting to the audio service",
             "Start processing at login",
             "Theme",
-            "GitHub repository",
+            "GitHub",
             "Version 0.6.0 is available",
             "Fixed audio routing.",
             "Download the latest DMG from the GitHub release page.",
@@ -2398,5 +2513,133 @@ mod tests {
             "long plugin chip overflowed narrow width: {}",
             long_rect.width()
         );
+    }
+
+    #[test]
+    fn levels_card_states_and_width() {
+        let base = Status {
+            version: "0.10.0".into(),
+            capture: CaptureState::Running("Mic".into()),
+            input_device: None,
+            input_sample_rate: None,
+            devices: Vec::new(),
+            virtual_source_ready: true,
+            processing_enabled: true,
+            stop_on_close: false,
+            muted: false,
+            monitoring: false,
+            input_peak: 0.0,
+            output_peak: 0.0,
+            meters: Vec::new(),
+            effects: Vec::new(),
+            chain: Vec::new(),
+            active_profile: "Main".into(),
+            diagnostics: Default::default(),
+        };
+        let p = theme::palette(true);
+        let cases = [
+            ("live", base.clone(), false, "Live", true),
+            (
+                "bypass",
+                Status {
+                    processing_enabled: false,
+                    ..base.clone()
+                },
+                false,
+                "No effects",
+                false,
+            ),
+            ("clip_live", base.clone(), true, "Clip", false),
+            (
+                "clip_bypass",
+                Status {
+                    processing_enabled: false,
+                    ..base.clone()
+                },
+                true,
+                "Clip",
+                false,
+            ),
+            (
+                "muted_overrides_clip",
+                Status {
+                    muted: true,
+                    capture: CaptureState::Muted,
+                    ..base.clone()
+                },
+                true,
+                "Muted",
+                false,
+            ),
+            (
+                "waiting",
+                Status {
+                    capture: CaptureState::WaitingForDevice(None),
+                    ..base.clone()
+                },
+                false,
+                "Waiting",
+                false,
+            ),
+            (
+                "error",
+                Status {
+                    capture: CaptureState::Error("failed".into()),
+                    ..base.clone()
+                },
+                false,
+                "Error",
+                false,
+            ),
+        ];
+        for (name, st, clipping, expected_label, expects_dot) in cases {
+            let (label, dot, _, _) = levels_badge(&st, clipping, &p);
+            assert_eq!(label, expected_label, "case {name}");
+            assert_eq!(dot.is_some(), expects_dot, "case {name}");
+        }
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx, ThemeChoice::Dark);
+        let (mut app, _rx) = App::for_test(base.clone());
+        let now = Instant::now();
+        app.levels = (0.2, 0.85);
+        app.holds = [(0.2, now), (0.85, now)];
+
+        for width in [746.0_f32, 426.0] {
+            let mut card_rect = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                card_rect = ui
+                    .vertical(|ui| {
+                        ui.set_width(width);
+                        app.levels_card(ui, &base);
+                    })
+                    .response
+                    .rect;
+            });
+            out.textures_delta.clear();
+            let texts: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                card_rect.width() <= width + 0.5,
+                "levels card overflowed width {width}: {}",
+                card_rect.width()
+            );
+            assert!(
+                card_rect.height() <= 190.0,
+                "levels card grew too tall at width {width}: {}",
+                card_rect.height()
+            );
+            assert!(texts.iter().any(|t| t == "Levels"));
+            assert!(texts.iter().any(|t| t == "Clip"));
+            assert!(texts.iter().any(|t| t == "Input"));
+            assert!(texts.iter().any(|t| t == "Output"));
+        }
     }
 }

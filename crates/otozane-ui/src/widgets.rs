@@ -70,7 +70,7 @@ pub fn card_frame(ui: &Ui) -> Frame {
 /// so they are taken from the previous frame.
 pub fn row(ui: &mut Ui, title: &str, subtitle: Option<&str>, controls: impl FnOnce(&mut Ui)) {
     let id = ui.make_persistent_id(("row", title));
-    let min_h = if subtitle.is_some() { 44.0 } else { 36.0 };
+    let min_h = if subtitle.is_some() { 46.0 } else { 36.0 };
     let (row_h, text_h): (f32, f32) = ui.data(|d| d.get_temp(id)).unwrap_or((min_h, min_h));
     let size = Vec2::new(ui.available_width(), row_h);
     // Controls first, right to left, so the text wraps in the width left of them
@@ -89,7 +89,7 @@ pub fn row(ui: &mut Ui, title: &str, subtitle: Option<&str>, controls: impl FnOn
                 .with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.vertical(|ui| {
                         ui.add_space(((row_h - text_h) / 2.0).max(0.0));
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         let mut rect = ui.label(title).rect;
                         if let Some(s) = subtitle {
                             rect = rect.union(ui.label(RichText::new(s).small().weak()).rect);
@@ -173,6 +173,43 @@ pub fn badge(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
     ui.painter().rect_filled(rect, rect.height() / 2.0, bg);
     ui.painter()
         .galley(rect.center() - galley.size() / 2.0, galley, fg);
+    resp
+}
+
+/// Pill-shaped status label with an optional leading dot.
+pub fn status_badge(
+    ui: &mut Ui,
+    text: &str,
+    dot: Option<Color32>,
+    fg: Color32,
+    bg: Color32,
+) -> Response {
+    let galley = badge_galley(ui, text, fg);
+    let dot_r = 3.0;
+    let dot_gap = 6.0;
+    let pad_x = 9.0;
+    let leading = if dot.is_some() {
+        dot_r * 2.0 + dot_gap
+    } else {
+        0.0
+    };
+    let size = Vec2::new(
+        pad_x * 2.0 + leading + galley.size().x,
+        galley.size().y + 6.0,
+    );
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::hover());
+    let painter = ui.painter();
+    painter.rect_filled(rect, rect.height() / 2.0, bg);
+    let mut x = rect.left() + pad_x;
+    if let Some(color) = dot {
+        painter.circle_filled(egui::pos2(x + dot_r, rect.center().y), dot_r, color);
+        x += leading;
+    }
+    painter.galley(
+        egui::pos2(x, rect.center().y - galley.size().y / 2.0),
+        galley,
+        fg,
+    );
     resp
 }
 
@@ -391,84 +428,196 @@ fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
     Color32::from_rgb(l(a.r(), b.r()), l(a.g(), b.g()), l(a.b(), b.b()))
 }
 
-/// Converts a linear peak to a 0..1 meter position over a -60..0 dBFS scale.
-pub fn meter_pos(peak: f32) -> f32 {
-    let db = 20.0 * peak.max(1e-6).log10();
-    ((db + 60.0) / 60.0).clamp(0.0, 1.0)
+const METER_FLOOR_DB: f32 = -60.0;
+const METER_WARN_DB: f32 = -12.0;
+const METER_CLIP_DB: f32 = -3.0;
+const METER_LABEL: f32 = 56.0;
+const METER_VALUE: f32 = 66.0;
+const METER_ROW_HEIGHT: f32 = 24.0;
+const METER_BAR_HEIGHT: f32 = 18.0;
+const METER_SEGMENTS: usize = 48;
+const METER_CLIP_SEGMENT: usize = 45;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MeterZone {
+    Ok,
+    Warn,
+    Clip,
 }
 
-const METER_LABEL: f32 = 64.0;
-const METER_VALUE: f32 = 78.0;
-const METER_SEGMENTS: usize = 48;
+/// One row rendered by [`meters`].
+#[derive(Clone, Copy)]
+pub struct MeterRow<'a> {
+    pub label: &'a str,
+    pub level: f32,
+    pub hold: f32,
+    pub emphasized: bool,
+}
+
+/// Converts a linear peak to dBFS clamped at -120 dB.
+pub fn meter_db(peak: f32) -> f32 {
+    20.0 * peak.max(1e-6).log10()
+}
+
+/// Returns whether a linear peak exceeds the -3 dBFS clipping threshold.
+pub fn is_clipping(peak: f32) -> bool {
+    meter_db(peak) > METER_CLIP_DB
+}
+
+/// Converts a linear peak to a 0..1 meter position over a -60..0 dBFS scale.
+pub fn meter_pos(peak: f32) -> f32 {
+    ((meter_db(peak) - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0)
+}
+
+fn segment_zone(index: usize) -> MeterZone {
+    let db = (index as f32 + 1.0) / METER_SEGMENTS as f32 * -METER_FLOOR_DB + METER_FLOOR_DB;
+    if index >= METER_CLIP_SEGMENT || db > METER_CLIP_DB {
+        MeterZone::Clip
+    } else if db > METER_WARN_DB {
+        MeterZone::Warn
+    } else {
+        MeterZone::Ok
+    }
+}
+
+// Keep red clip segments unlit below -3 dBFS so LEDs match the clip badge and dB color.
+fn meter_lit_segments(peak: f32) -> usize {
+    let count = (meter_pos(peak) * METER_SEGMENTS as f32).round() as usize;
+    if !is_clipping(peak) {
+        count.min(METER_CLIP_SEGMENT)
+    } else {
+        count.min(METER_SEGMENTS)
+    }
+}
 
 /// Segmented LED meters sharing one dB scale. Levels are smoothed linear peaks.
-/// Level meters: rows of (label, level, peak hold), all linear.
-pub fn meters(ui: &mut Ui, rows: &[(&str, f32, f32)]) {
+pub fn meters(ui: &mut Ui, rows: &[MeterRow<'_>]) {
     let p = theme::current(ui.ctx());
-    let bar_w = (ui.available_width() - METER_LABEL - METER_VALUE).max(80.0);
-    for &(label, level, hold) in rows {
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(
-                Vec2::new(METER_LABEL, 20.0),
-                egui::Layout::left_to_right(egui::Align::Center),
-                |ui| {
-                    ui.set_min_width(METER_LABEL);
-                    ui.label(RichText::new(label).weak());
-                },
-            );
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(bar_w, 14.0), Sense::hover());
-            let lit = (meter_pos(level) * METER_SEGMENTS as f32).round() as usize;
-            let gap = 2.0;
-            let seg_w = (rect.width() - gap * (METER_SEGMENTS - 1) as f32) / METER_SEGMENTS as f32;
-            for k in 0..METER_SEGMENTS {
-                let x = rect.left() + k as f32 * (seg_w + gap);
-                let r =
-                    egui::Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(seg_w, 14.0));
-                let db = (k as f32 + 1.0) / METER_SEGMENTS as f32 * 60.0 - 60.0;
-                // Monochrome: only clipping gets a color.
-                let color = if db > -3.0 { p.error } else { p.accent_bg };
-                let fill = if k < lit { color } else { p.meter_track };
-                ui.painter().rect_filled(r, 2.0, fill);
+    let m = p.meter;
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::new(10.0, 8.0);
+        // Override the 36 px global interact height so meter rows stay compact.
+        ui.spacing_mut().interact_size.y = METER_ROW_HEIGHT;
+        let spacing_x = ui.spacing().item_spacing.x;
+        let bar_w = (ui.available_width() - METER_LABEL - METER_VALUE - 2.0 * spacing_x).max(80.0);
+        for (i, row) in rows.iter().enumerate() {
+            if i > 0 {
+                ui.add_space(4.0);
             }
-            // Peak hold: one segment, solid even when above the live level.
-            let k = (meter_pos(hold) * METER_SEGMENTS as f32).round() as usize;
-            if k > 0 {
-                let x = rect.left() + (k - 1) as f32 * (seg_w + gap);
-                let r =
-                    egui::Rect::from_min_size(egui::pos2(x, rect.top()), Vec2::new(seg_w, 14.0));
-                let clip = k as f32 / METER_SEGMENTS as f32 * 60.0 - 60.0 > -3.0;
-                ui.painter()
-                    .rect_filled(r, 2.0, if clip { p.error } else { p.text });
-            }
-            let db = 20.0 * hold.max(1e-6).log10();
-            let text = if db <= -60.0 {
-                "−∞ dB".to_string()
-            } else {
-                format!("{db:.1} dB")
-            };
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(RichText::new(text).font(FontId::monospace(13.0)));
+            ui.horizontal(|ui| {
+                ui.set_min_height(METER_ROW_HEIGHT);
+                ui.allocate_ui_with_layout(
+                    Vec2::new(METER_LABEL, METER_ROW_HEIGHT),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.set_min_width(METER_LABEL);
+                        let label = if row.emphasized {
+                            medium(row.label).color(p.text)
+                        } else {
+                            RichText::new(row.label).color(p.text)
+                        };
+                        ui.label(label);
+                    },
+                );
+                let (slot, _) =
+                    ui.allocate_exact_size(Vec2::new(bar_w, METER_ROW_HEIGHT), Sense::hover());
+                let rect =
+                    egui::Rect::from_center_size(slot.center(), Vec2::new(bar_w, METER_BAR_HEIGHT));
+                let lit = meter_lit_segments(row.level);
+                let hold_seg = meter_lit_segments(row.hold);
+                let gap = 2.0;
+                let seg_w =
+                    (rect.width() - gap * (METER_SEGMENTS - 1) as f32) / METER_SEGMENTS as f32;
+                let painter = ui.painter();
+                for k in 0..METER_SEGMENTS {
+                    let x = rect.left() + k as f32 * (seg_w + gap);
+                    let seg = egui::Rect::from_min_size(
+                        egui::pos2(x, rect.top()),
+                        Vec2::new(seg_w, METER_BAR_HEIGHT),
+                    );
+                    let zone = segment_zone(k);
+                    let fill = if hold_seg > 0 && k == hold_seg - 1 {
+                        match zone {
+                            MeterZone::Ok => m.ok_peak,
+                            MeterZone::Warn => m.warn_peak,
+                            MeterZone::Clip => m.clip_peak,
+                        }
+                    } else if k < lit {
+                        match zone {
+                            MeterZone::Ok => m.ok,
+                            MeterZone::Warn => m.warn,
+                            MeterZone::Clip => m.clip,
+                        }
+                    } else {
+                        match zone {
+                            MeterZone::Ok => m.ok_track,
+                            MeterZone::Warn => m.warn_track,
+                            MeterZone::Clip => m.clip_track,
+                        }
+                    };
+                    painter.rect_filled(seg, 2.0, fill);
+                }
+                let db = meter_db(row.hold);
+                let silent = db <= METER_FLOOR_DB;
+                let clipping = is_clipping(row.hold);
+                let text = if silent {
+                    "−∞ dB".to_string()
+                } else {
+                    let shown = if db.abs() < 0.05 { 0.0 } else { db };
+                    format!("{shown:.1} dB")
+                };
+                let value_color = if clipping {
+                    m.clip_fg
+                } else if silent {
+                    p.text_weak
+                } else {
+                    p.text
+                };
+                ui.allocate_ui_with_layout(
+                    Vec2::new(METER_VALUE, METER_ROW_HEIGHT),
+                    Layout::right_to_left(Align::Center),
+                    |ui| {
+                        ui.set_min_width(METER_VALUE);
+                        ui.label(
+                            RichText::new(text)
+                                .font(FontId::monospace(13.0))
+                                .color(value_color),
+                        );
+                    },
+                );
             });
-        });
-    }
-    // Scale under the bars.
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
-    let left = rect.left() + METER_LABEL + ui.spacing().item_spacing.x;
-    for db in [-60, -48, -36, -24, -12, -6, 0] {
-        let x = left + bar_w * (db as f32 + 60.0) / 60.0;
-        let align = match db {
-            -60 => Align2::LEFT_TOP,
-            0 => Align2::RIGHT_TOP,
-            _ => Align2::CENTER_TOP,
-        };
-        ui.painter().text(
-            egui::pos2(x, rect.top()),
-            align,
-            db.to_string(),
-            FontId::proportional(10.5),
-            p.text_weak,
-        );
-    }
+        }
+        // Scale under the bars.
+        let (rect, _) =
+            ui.allocate_exact_size(Vec2::new(ui.available_width(), 14.0), Sense::hover());
+        let left = rect.left() + METER_LABEL + spacing_x;
+        for db in [-60, -48, -36, -24, -12, -6, 0] {
+            let x = left + bar_w * (db as f32 - METER_FLOOR_DB) / -METER_FLOOR_DB;
+            let align = match db {
+                -60 => Align2::LEFT_TOP,
+                0 => Align2::RIGHT_TOP,
+                _ => Align2::CENTER_TOP,
+            };
+            let (font, color) = match db {
+                0 => (
+                    FontId::new(10.5, FontFamily::Name(MEDIUM.into())),
+                    m.scale_clip,
+                ),
+                -12 | -6 => (
+                    FontId::new(10.5, FontFamily::Name(MEDIUM.into())),
+                    m.scale_warn,
+                ),
+                _ => (FontId::proportional(10.5), p.text_weak),
+            };
+            ui.painter().text(
+                egui::pos2(x, rect.top()),
+                align,
+                db.to_string(),
+                font,
+                color,
+            );
+        }
+    });
 }
 
 /// Status dot with a soft halo.
@@ -537,5 +686,29 @@ mod tests {
         assert_eq!(super::meter_pos(0.0), 0.0);
         assert!((super::meter_pos(0.001) - 0.0).abs() < 1e-6);
         assert!((super::meter_pos(0.0316) - 0.5).abs() < 0.01);
+    }
+
+    #[test]
+    fn meter_zones_and_clip_threshold_agree() {
+        let just_below_clip = 10f32.powf(-3.05 / 20.0);
+        let just_above_clip = 10f32.powf(-2.95 / 20.0);
+
+        assert!(!super::is_clipping(just_below_clip));
+        assert!(super::is_clipping(just_above_clip));
+
+        let below_lit = super::meter_lit_segments(just_below_clip);
+        assert!(below_lit <= super::METER_CLIP_SEGMENT);
+        assert_ne!(super::segment_zone(below_lit - 1), super::MeterZone::Clip);
+
+        let above_lit = super::meter_lit_segments(just_above_clip);
+        assert!(above_lit > super::METER_CLIP_SEGMENT);
+        assert_eq!(super::segment_zone(above_lit - 1), super::MeterZone::Clip);
+
+        assert_eq!(super::segment_zone(0), super::MeterZone::Ok);
+        assert_eq!(super::segment_zone(37), super::MeterZone::Ok);
+        assert_eq!(super::segment_zone(38), super::MeterZone::Warn);
+        assert_eq!(super::segment_zone(44), super::MeterZone::Warn);
+        assert_eq!(super::segment_zone(45), super::MeterZone::Clip);
+        assert_eq!(super::segment_zone(47), super::MeterZone::Clip);
     }
 }
