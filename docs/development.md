@@ -176,7 +176,7 @@ export OTOZANE_NODE_PREFIX=dev_    # Linux only
 | `scripts/build-test-vst3.sh` | Builds pinned ISC-licensed DISTRHO DPF `Parameters` and `Latency` examples as native VST3, CLAP, and LADSPA fixtures in `third_party/dpf-test/bin`. |
 | `scripts/package-linux.sh VERSION ARCH OUT_DIR` | Packages `target/release` binaries and Hush/licenses into `.tar.gz`, `.deb`, and `.rpm` (`ARCH`: `x86_64`). |
 | `scripts/package-macos.sh VERSION OUT_DIR` | Builds `Otozane.app`, signs nested binaries and app bundle ad-hoc, and packs `otozane-vVERSION-macos-arm64.dmg`. |
-| `scripts/install.sh` | End-user Linux installer/uninstaller (also bundled inside `.tar.gz` archives with rollback support). |
+| `scripts/install.sh` | Linux and macOS installer with rollback for tarballs and app bundles. Also bundled in Linux tarballs for installation and removal. |
 | `scripts/publish-release.py` | Validates release artifacts, generates `PKGBUILD` and `SHA256SUMS` (`prepare`), and stages/verifies/promotes GitHub draft releases idempotently (`publish`, supports `--dry-run`). |
 | `scripts/release-notes.sh VERSION` | Extracts the matching `## VERSION` section from `CHANGELOG.md` and fails if missing. |
 | `scripts/ipc.py [--expect-ok] JSON...` | Sends raw JSON requests to `otozaned`. |
