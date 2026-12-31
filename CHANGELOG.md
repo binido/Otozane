@@ -3,6 +3,44 @@
 Every release has a section here. The release workflow publishes the section
 for the tagged version as the GitHub release notes and fails if it is missing.
 
+## 0.11.0 - 2026-12-31
+
+### New
+
+- **Interactive 16-band equalizer and live spectrum analyzer.** Expanded the
+  built-in **Equalizer** from 5 to 16 bands (with bands 6–16 disabled by default
+  so existing profiles stay compatible) and replaced the static curve with an
+  interactive editor: double-click to add bands, drag colored points to adjust
+  frequency and gain, scroll to change Q, or edit exact values directly. Live
+  before-and-after FFT spectra render behind the response curve and clear
+  automatically when audio stops.
+- **Universal Linux and macOS installer.** `scripts/install.sh` now detects
+  Linux `x86_64` and Apple Silicon macOS 26+ from a single command, verifies
+  release checksums, stages and signature-checks `Otozane.app` from the macOS
+  DMG with rollback support, and keeps native package manager and tarball
+  installs on Linux.
+
+### Changed
+
+- **Overview levels card and horizontal signal chain.** Placed input and output
+  meters inside a dedicated **Levels** card with color-coded dB zones,
+  peak-hold markers, clip indication, and a live status pill (`Live`,
+  `No effects`, `Muted`, `Clip`, etc.). Longer **Signal chain** pipelines now
+  wrap into compact horizontal rows instead of collapsing into a tall vertical
+  column, keeping connectors paired with nodes and truncating long plugin names
+  with full-name tooltips.
+- **Settings layout, About card, and UI spacing.** Redesigned **Settings →
+  About** as a compact card featuring the app logo, version, license details,
+  and a **GitHub** button; increased Settings row spacing and aligned macOS
+  virtual microphone controls; hid scrollbars across panels to reclaim space;
+  and removed redundant hints on **Overview**.
+- **Reorganized documentation.** Rewrote `README.md` and split user,
+  installation, effects, plugin, configuration, IPC, architecture, and
+  troubleshooting guides under `docs/`, alongside `CONTRIBUTING.md` and
+  `SECURITY.md`.
+
+**Full diff**: https://github.com/binido/Otozane/compare/v0.10.0...v0.11.0
+
 ## 0.10.0 - 2026-12-26
 
 ### Changed
