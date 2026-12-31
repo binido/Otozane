@@ -446,6 +446,29 @@ impl App {
         }
     }
 
+    fn logo_texture(&mut self, ctx: &egui::Context) -> egui::TextureId {
+        let dark = ctx.global_style().visuals.dark_mode;
+        if self.logo.as_ref().is_none_or(|(d, _)| *d != dark) {
+            // The icon is a dark tile; on a dark surface show it inverted.
+            let icon = crate::icon();
+            let mut rgba = icon.rgba;
+            if dark {
+                for px in rgba.as_chunks_mut::<4>().0 {
+                    for c in &mut px[..3] {
+                        *c = 255 - *c;
+                    }
+                }
+            }
+            let img = egui::ColorImage::from_rgba_unmultiplied(
+                [icon.width as usize, icon.height as usize],
+                &rgba,
+            );
+            let tex = ctx.load_texture("logo", img, egui::TextureOptions::LINEAR);
+            self.logo = Some((dark, tex));
+        }
+        self.logo.as_ref().unwrap().1.id()
+    }
+
     fn nav(&mut self, ui: &mut Ui) {
         let p = theme::current(ui.ctx());
         // The sidebar's top strip is part of the title bar.
@@ -459,30 +482,9 @@ impl App {
             // Keeps the logo below the traffic lights.
             ui.add_space(chrome::TRAFFIC_LIGHTS);
         }
+        let logo = self.logo_texture(ui.ctx());
         ui.horizontal(|ui| {
-            let dark = ui.visuals().dark_mode;
-            if self.logo.as_ref().is_none_or(|(d, _)| *d != dark) {
-                // The icon is a dark tile; on a dark sidebar show it inverted.
-                let icon = crate::icon();
-                let mut rgba = icon.rgba;
-                if dark {
-                    for px in rgba.as_chunks_mut::<4>().0 {
-                        for c in &mut px[..3] {
-                            *c = 255 - *c;
-                        }
-                    }
-                }
-                let img = egui::ColorImage::from_rgba_unmultiplied(
-                    [icon.width as usize, icon.height as usize],
-                    &rgba,
-                );
-                let tex = ui
-                    .ctx()
-                    .load_texture("logo", img, egui::TextureOptions::LINEAR);
-                self.logo = Some((dark, tex));
-            }
-            let logo = &self.logo.as_ref().unwrap().1;
-            ui.add(egui::Image::new((logo.id(), egui::vec2(36.0, 36.0))));
+            ui.add(egui::Image::new((logo, egui::vec2(36.0, 36.0))));
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 ui.label(widgets::medium("Otozane").size(17.0));
@@ -1238,8 +1240,9 @@ impl App {
         if let Some(st) = &status {
             self.diagnostics_section(ui, st);
         }
-        settings_section(ui, "About");
-        if about::section(ui) {
+        ui.add_space(22.0);
+        let logo = self.logo_texture(ui.ctx());
+        if about::section(ui, logo) {
             let state = self.client.state.clone();
             let report_error = move |error| {
                 state.lock().unwrap().messages.push((
@@ -2178,7 +2181,7 @@ mod tests {
             "Connecting to the audio service",
             "Start processing at login",
             "Theme",
-            "GitHub repository",
+            "GitHub",
             "Version 0.6.0 is available",
             "Fixed audio routing.",
             "Download the latest DMG from the GitHub release page.",

@@ -1,24 +1,54 @@
-//! About Otozane settings section: build metadata and the project repository.
+//! About Otozane settings card: build metadata and the project repository.
 
-use crate::widgets;
-use egui::Ui;
+use crate::{theme, widgets};
+use egui::{Align, Layout, Margin, RichText, Stroke, TextureId, Ui, Vec2};
 use std::io;
 use std::process::{Command, Stdio};
 
 const REPOSITORY: &str = "https://github.com/binido/Otozane";
 const CREATOR: &str = "Binido";
 
-pub fn section(ui: &mut Ui) -> bool {
-    ui.scope(|ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
-        ui.horizontal_wrapped(|ui| {
-            ui.label(egui::RichText::new(format!("Otozane by {CREATOR}")).weak());
-            ui.label(egui::RichText::new(format!("{} license", env!("CARGO_PKG_LICENSE"))).weak());
-            widgets::link(ui, "GitHub repository").clicked()
+pub fn section(ui: &mut Ui, logo: TextureId) -> bool {
+    let p = theme::current(ui.ctx());
+    let row_h = 40.0;
+    widgets::card_frame(ui)
+        .stroke(Stroke::new(1.0, p.border))
+        .inner_margin(Margin::symmetric(18, 16))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let size = Vec2::new(ui.available_width(), row_h);
+            ui.allocate_ui_with_layout(size, Layout::right_to_left(Align::Center), |ui| {
+                ui.set_min_height(row_h);
+                let clicked = ui
+                    .add(widgets::tonal(ui, "GitHub"))
+                    .on_hover_text("Open GitHub repository")
+                    .clicked();
+                ui.add_space(12.0);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    ui.add(egui::Image::new((logo, Vec2::splat(36.0))));
+                    ui.vertical(|ui| {
+                        ui.add_space(2.0);
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.label(
+                            widgets::medium(format!("Otozane {}", env!("CARGO_PKG_VERSION")))
+                                .size(15.5),
+                        );
+                        ui.label(
+                            RichText::new(format!(
+                                "By {CREATOR}, {} license",
+                                env!("CARGO_PKG_LICENSE")
+                            ))
+                            .small()
+                            .weak(),
+                        );
+                    });
+                });
+                clicked
+            })
+            .inner
         })
         .inner
-    })
-    .inner
 }
 
 /// Opens the repository in the default browser on a background thread.
