@@ -640,17 +640,12 @@ impl App {
                         });
                 });
                 widgets::divider(ui);
-                row(
-                    ui,
-                    "Listen to myself",
-                    Some("Use headphones to avoid feedback."),
-                    |ui| {
-                        let mut on = st.monitoring;
-                        if widgets::switch(ui, &mut on).changed() {
-                            self.send(Request::SetMonitor { on });
-                        }
-                    },
-                );
+                row(ui, "Listen to myself", None, |ui| {
+                    let mut on = st.monitoring;
+                    if widgets::switch(ui, &mut on).changed() {
+                        self.send(Request::SetMonitor { on });
+                    }
+                });
             });
             ui.add_space(16.0);
             ui.horizontal(|ui| {
@@ -986,54 +981,49 @@ impl App {
 
     fn device_row(&mut self, ui: &mut Ui, st: &Status) {
         let settings = self.page == Page::Settings;
-        row(
-            ui,
-            "Microphone",
-            (!settings).then_some("\u{201c}Automatic\u{201d} follows the system default"),
-            |ui| {
-                let selected = match &st.input_device {
-                    None => "Automatic".to_string(),
-                    Some(name) => device_label(st, Some(name)),
-                };
-                let menu = egui::ComboBox::from_id_salt("device")
-                    .selected_text(selected.as_str())
-                    .width(240.0);
-                let menu = if settings { menu.truncate() } else { menu };
-                let response = menu.show_ui(ui, |ui| {
+        row(ui, "Microphone", None, |ui| {
+            let selected = match &st.input_device {
+                None => "Automatic".to_string(),
+                Some(name) => device_label(st, Some(name)),
+            };
+            let menu = egui::ComboBox::from_id_salt("device")
+                .selected_text(selected.as_str())
+                .width(240.0);
+            let menu = if settings { menu.truncate() } else { menu };
+            let response = menu.show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(st.input_device.is_none(), "Automatic")
+                    .clicked()
+                {
+                    self.send(Request::SetInput { device: None });
+                }
+                for d in &st.devices {
+                    let current = st.input_device.as_deref() == Some(&d.name);
+                    let mut label = d.description.clone();
+                    if d.is_virtual {
+                        label.push_str("  (virtual)");
+                    }
                     if ui
-                        .selectable_label(st.input_device.is_none(), "Automatic")
+                        .selectable_label(current, label)
+                        .on_hover_text(&d.name)
                         .clicked()
                     {
-                        self.send(Request::SetInput { device: None });
-                    }
-                    for d in &st.devices {
-                        let current = st.input_device.as_deref() == Some(&d.name);
-                        let mut label = d.description.clone();
-                        if d.is_virtual {
-                            label.push_str("  (virtual)");
-                        }
-                        if ui
-                            .selectable_label(current, label)
-                            .on_hover_text(&d.name)
-                            .clicked()
-                        {
-                            self.send(Request::SetInput {
-                                device: Some(d.name.clone()),
-                            });
-                        }
-                    }
-                });
-                if settings {
-                    response
-                        .response
-                        .on_hover_text(if st.input_device.is_none() {
-                            "Follows the default physical microphone".to_owned()
-                        } else {
-                            selected
+                        self.send(Request::SetInput {
+                            device: Some(d.name.clone()),
                         });
+                    }
                 }
-            },
-        );
+            });
+            if settings {
+                response
+                    .response
+                    .on_hover_text(if st.input_device.is_none() {
+                        "Follows the default physical microphone".to_owned()
+                    } else {
+                        selected
+                    });
+            }
+        });
     }
 
     fn profiles_page(&mut self, ui: &mut Ui) {
@@ -1194,10 +1184,11 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().item_spacing.y = 6.0;
+        ui.spacing_mut().item_spacing.y = 12.0;
         ui.heading("Settings");
         let status = self.status.clone();
-        section(ui, "Audio");
+        ui.add_space(8.0);
+        settings_section_heading(ui, "Audio");
         #[cfg(target_os = "macos")]
         self.driver_settings(ui);
         if let Some(st) = &status {
@@ -1226,7 +1217,7 @@ impl App {
             });
         }
         self.startup_settings(ui);
-        section(ui, "Application");
+        settings_section(ui, "Application");
         row(ui, "Theme", None, |ui| {
             let mut choice = self.settings.theme;
             if widgets::segmented(
@@ -1247,7 +1238,7 @@ impl App {
         if let Some(st) = &status {
             self.diagnostics_section(ui, st);
         }
-        section(ui, "About");
+        settings_section(ui, "About");
         if about::section(ui) {
             let state = self.client.state.clone();
             let report_error = move |error| {
@@ -1261,6 +1252,7 @@ impl App {
                 ui.ctx().request_repaint();
             }
         }
+        ui.add_space(8.0);
     }
 
     #[cfg(target_os = "macos")]
@@ -1304,10 +1296,17 @@ impl App {
             }
         };
         if needs_attention {
-            ui.label(widgets::medium("Virtual microphone"));
-            controls(ui);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.label(widgets::medium("Virtual microphone"));
+                controls(ui);
+            });
         } else {
-            ui.collapsing("Virtual microphone", controls);
+            ui.collapsing("Virtual microphone", |ui| {
+                ui.add_space(6.0);
+                controls(ui);
+                ui.add_space(4.0);
+            });
         }
         widgets::divider(ui);
     }
@@ -1354,11 +1353,15 @@ impl App {
                 }
             };
             if ui.available_width() < 520.0 {
-                ui.label("Input sample rate");
-                if let Some(hint) = sub {
-                    ui.label(RichText::new(hint).small().weak());
-                }
-                controls(ui);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 3.0;
+                    ui.label("Input sample rate");
+                    if let Some(hint) = sub {
+                        ui.label(RichText::new(hint).small().weak());
+                    }
+                    ui.add_space(7.0);
+                    controls(ui);
+                });
             } else {
                 row(ui, "Input sample rate", sub.as_deref(), controls);
             }
@@ -1366,7 +1369,7 @@ impl App {
     }
 
     fn startup_settings(&mut self, ui: &mut Ui) {
-        section(ui, "Startup and closing");
+        settings_section(ui, "Startup and closing");
         let pending = self.setting_stop_on_close.is_some();
         let mut stop = self.setting_stop_on_close.unwrap_or(self.stop_on_close);
         let hint = if pending {
@@ -1428,7 +1431,7 @@ impl App {
     }
 
     fn diagnostics_section(&mut self, ui: &mut Ui, st: &Status) {
-        section(ui, "Diagnostics");
+        settings_section(ui, "Diagnostics");
         let running = matches!(st.capture, CaptureState::Running(_));
         let summary = if running {
             format!(
@@ -1443,7 +1446,9 @@ impl App {
                 self.send(Request::Shutdown);
             }
         });
+        widgets::divider(ui);
         ui.collapsing("Audio details", |ui| {
+            ui.add_space(6.0);
             let d = &st.diagnostics;
             let ms = |f: u32| f as f32 * 1000.0 / d.sample_rate.max(1) as f32;
             let capture_rate = if d.capture_sample_rate > 0 {
@@ -1489,13 +1494,13 @@ impl App {
             let col = (ui.available_width() - 24.0) / 2.0;
             egui::Grid::new("diag")
                 .num_columns(2)
-                .spacing([24.0, 10.0])
+                .spacing([24.0, 14.0])
                 .min_col_width(col)
                 .show(ui, |ui| {
                     for pair in items.chunks(2) {
                         for (k, v) in pair {
                             ui.vertical(|ui| {
-                                ui.spacing_mut().item_spacing.y = 1.0;
+                                ui.spacing_mut().item_spacing.y = 3.0;
                                 ui.label(RichText::new(*k).small().weak());
                                 ui.label(widgets::medium(v.as_str()));
                             });
@@ -1503,6 +1508,7 @@ impl App {
                         ui.end_row();
                     }
                 });
+            ui.add_space(4.0);
         });
     }
 
@@ -1543,7 +1549,6 @@ impl App {
                 Some(release) => self.release_section(ui, &p, release),
                 None => match &phase {
                     update::Phase::UpToDate => {
-                        ui.add_space(6.0);
                         ui.horizontal(|ui| {
                             ui.label(icon(icons::CIRCLE_CHECK, 15.0).color(p.accent));
                             ui.label(RichText::new("You have the latest version.").small());
@@ -1551,7 +1556,6 @@ impl App {
                     }
                     update::Phase::Failed(message) => {
                         widgets::divider(ui);
-                        ui.add_space(6.0);
                         self.error_row(ui, &p, message);
                         if ui.add(widgets::tonal(ui, "Try again")).clicked() {
                             self.updates.check();
@@ -1566,46 +1570,46 @@ impl App {
 
     fn release_section(&mut self, ui: &mut Ui, p: &theme::Palette, release: &update::Release) {
         widgets::divider(ui);
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.label(widgets::medium(format!(
-                "Version {} is available",
-                release.version
-            )));
-            widgets::badge(ui, "New", p.accent, p.accent_soft);
-        });
-        if !release.notes.trim().is_empty() {
-            ui.add_space(4.0);
-            egui::ScrollArea::vertical()
-                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-                .id_salt("release_notes")
-                .max_height(160.0)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    ui.add(
-                        egui::Label::new(RichText::new(release.notes.trim()).small().weak()).wrap(),
-                    );
-                });
-        }
-        ui.add_space(8.0);
-        let hint = match &release.action {
-            update::Action::ReleasePage { hint } => hint.as_str(),
-            update::Action::Update => {
-                "In-app updates are disabled in Otozane 1.0. Download the latest release from GitHub:"
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.horizontal(|ui| {
+                ui.label(widgets::medium(format!(
+                    "Version {} is available",
+                    release.version
+                )));
+                widgets::badge(ui, "New", p.accent, p.accent_soft);
+            });
+            if !release.notes.trim().is_empty() {
+                egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                    .id_salt("release_notes")
+                    .max_height(160.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(RichText::new(release.notes.trim()).small().weak())
+                                .wrap(),
+                        );
+                    });
             }
-        };
-        ui.label(RichText::new(hint).small().weak());
-        ui.add_space(4.0);
-        if ui
-            .add(widgets::primary(
-                ui,
-                icon_text(icons::ARROW_UP, "Open release page"),
-            ))
-            .clicked()
-            && let Err(e) = update::open_page(&release.page_url)
-        {
-            self.toast_error(format!("Could not open the release page: {e}"));
-        }
+            let hint = match &release.action {
+                update::Action::ReleasePage { hint } => hint.as_str(),
+                update::Action::Update => {
+                    "In-app updates are disabled in Otozane 1.0. Download the latest release from GitHub:"
+                }
+            };
+            ui.label(RichText::new(hint).small().weak());
+            if ui
+                .add(widgets::primary(
+                    ui,
+                    icon_text(icons::ARROW_UP, "Open release page"),
+                ))
+                .clicked()
+                && let Err(e) = update::open_page(&release.page_url)
+            {
+                self.toast_error(format!("Could not open the release page: {e}"));
+            }
+        });
     }
 
     fn automatic_updates(&mut self, ui: &mut Ui) {
@@ -1660,6 +1664,16 @@ impl App {
     fn toast_error(&mut self, message: String) {
         self.toasts.push((message, Instant::now(), true));
     }
+}
+
+fn settings_section(ui: &mut Ui, label: &str) {
+    ui.add_space(22.0);
+    settings_section_heading(ui, label);
+}
+
+fn settings_section_heading(ui: &mut Ui, label: &str) {
+    ui.label(widgets::medium(label).size(17.0));
+    ui.add_space(2.0);
 }
 
 /// "Last checked just now", from Unix seconds.

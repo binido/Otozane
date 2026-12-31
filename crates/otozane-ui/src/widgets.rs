@@ -70,7 +70,7 @@ pub fn card_frame(ui: &Ui) -> Frame {
 /// so they are taken from the previous frame.
 pub fn row(ui: &mut Ui, title: &str, subtitle: Option<&str>, controls: impl FnOnce(&mut Ui)) {
     let id = ui.make_persistent_id(("row", title));
-    let min_h = if subtitle.is_some() { 44.0 } else { 36.0 };
+    let min_h = if subtitle.is_some() { 46.0 } else { 36.0 };
     let (row_h, text_h): (f32, f32) = ui.data(|d| d.get_temp(id)).unwrap_or((min_h, min_h));
     let size = Vec2::new(ui.available_width(), row_h);
     // Controls first, right to left, so the text wraps in the width left of them
@@ -89,7 +89,7 @@ pub fn row(ui: &mut Ui, title: &str, subtitle: Option<&str>, controls: impl FnOn
                 .with_layout(Layout::left_to_right(Align::Center), |ui| {
                     ui.vertical(|ui| {
                         ui.add_space(((row_h - text_h) / 2.0).max(0.0));
-                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.spacing_mut().item_spacing.y = 3.0;
                         let mut rect = ui.label(title).rect;
                         if let Some(s) = subtitle {
                             rect = rect.union(ui.label(RichText::new(s).small().weak()).rect);

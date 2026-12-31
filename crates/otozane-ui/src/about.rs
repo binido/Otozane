@@ -9,10 +9,14 @@ const REPOSITORY: &str = "https://github.com/binido/Otozane";
 const CREATOR: &str = "Binido";
 
 pub fn section(ui: &mut Ui) -> bool {
-    ui.horizontal_wrapped(|ui| {
-        ui.label(egui::RichText::new(format!("Otozane by {CREATOR}")).weak());
-        ui.label(egui::RichText::new(format!("{} license", env!("CARGO_PKG_LICENSE"))).weak());
-        widgets::link(ui, "GitHub repository").clicked()
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 16.0;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(format!("Otozane by {CREATOR}")).weak());
+            ui.label(egui::RichText::new(format!("{} license", env!("CARGO_PKG_LICENSE"))).weak());
+            widgets::link(ui, "GitHub repository").clicked()
+        })
+        .inner
     })
     .inner
 }
