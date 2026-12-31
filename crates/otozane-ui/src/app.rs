@@ -594,32 +594,8 @@ impl App {
                 }
             }
 
-            section(ui, "Levels");
-            widgets::meters(
-                ui,
-                &[
-                    ("Input", self.levels.0, self.holds[0].0),
-                    ("Output", self.levels.1, self.holds[1].0),
-                ],
-            );
-            let explanation = match &st.capture {
-                CaptureState::Muted => Some("Choose On or No effects to resume microphone audio."),
-                CaptureState::Starting => Some("Waiting for the first audio from your microphone."),
-                CaptureState::Connecting(_) => {
-                    Some("Levels will appear when the microphone connects.")
-                }
-                CaptureState::WaitingForDevice(Some(_)) => {
-                    Some("Reconnect the microphone or choose another one below.")
-                }
-                CaptureState::WaitingForDevice(None) => Some("Connect a microphone to see levels."),
-                CaptureState::Error(_) => {
-                    Some("Try reconnecting the microphone or choosing another one below.")
-                }
-                CaptureState::Running(_) => None,
-            };
-            if let Some(explanation) = explanation {
-                ui.label(RichText::new(explanation).weak());
-            }
+            ui.add_space(12.0);
+            self.levels_card(ui, &st);
             if !st.virtual_source_ready {
                 let text = if cfg!(target_os = "macos") {
                     "Install Otozane Microphone to use it in other apps."
@@ -693,6 +669,82 @@ impl App {
                 self.chain_strip(ui, &st);
             });
         });
+    }
+
+    fn levels_card(&self, ui: &mut Ui, st: &Status) {
+        let p = theme::current(ui.ctx());
+        let muted = st.muted || matches!(st.capture, CaptureState::Muted);
+        let clipping = !muted
+            && matches!(st.capture, CaptureState::Running(_))
+            && (widgets::is_clipping(self.holds[0].0) || widgets::is_clipping(self.holds[1].0));
+
+        widgets::card_frame(ui)
+            .stroke(egui::Stroke::new(1.0, p.border))
+            .inner_margin(Margin {
+                left: 18,
+                right: 18,
+                top: 14,
+                bottom: 16,
+            })
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing.y = 12.0;
+                ui.scope(|ui| {
+                    ui.spacing_mut().interact_size.y = 24.0;
+                    ui.horizontal(|ui| {
+                        ui.label(widgets::medium("Levels").size(16.0));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            let (label, dot, fg, bg) = levels_badge(st, clipping, &p);
+                            widgets::status_badge(ui, label, dot, fg, bg);
+                        });
+                    });
+                });
+
+                let well_stroke = if clipping {
+                    p.meter.clip_border
+                } else {
+                    p.border
+                };
+                Frame::new()
+                    .fill(p.window)
+                    .stroke(egui::Stroke::new(1.0, well_stroke))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(Margin {
+                        left: 16,
+                        right: 16,
+                        top: 14,
+                        bottom: 12,
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.scope(|ui| {
+                            if muted {
+                                ui.multiply_opacity(0.45);
+                            }
+                            widgets::meters(
+                                ui,
+                                &[
+                                    widgets::MeterRow {
+                                        label: "Input",
+                                        level: self.levels.0,
+                                        hold: self.holds[0].0,
+                                        emphasized: false,
+                                    },
+                                    widgets::MeterRow {
+                                        label: "Output",
+                                        level: self.levels.1,
+                                        hold: self.holds[1].0,
+                                        emphasized: true,
+                                    },
+                                ],
+                            );
+                        });
+                    });
+
+                if let Some(explanation) = capture_explanation(st, muted) {
+                    ui.label(RichText::new(explanation).small().weak());
+                }
+            });
     }
 
     /// Renders the horizontal signal chain with click-to-bypass effect chips.
@@ -1861,6 +1913,52 @@ impl Drop for App {
     }
 }
 
+fn levels_badge(
+    st: &Status,
+    clipping: bool,
+    p: &theme::Palette,
+) -> (
+    &'static str,
+    Option<egui::Color32>,
+    egui::Color32,
+    egui::Color32,
+) {
+    if st.muted || matches!(st.capture, CaptureState::Muted) {
+        return ("Muted", None, p.text_weak, p.raised);
+    }
+    match &st.capture {
+        CaptureState::Error(_) => ("Error", None, p.meter.clip_fg, p.meter.clip_bg),
+        CaptureState::Starting => ("Starting", None, p.text_weak, p.raised),
+        CaptureState::Connecting(_) => ("Connecting", None, p.text_weak, p.raised),
+        CaptureState::WaitingForDevice(_) => ("Waiting", None, p.text_weak, p.raised),
+        CaptureState::Muted => ("Muted", None, p.text_weak, p.raised),
+        CaptureState::Running(_) if clipping => ("Clip", None, p.meter.clip_fg, p.meter.clip_bg),
+        CaptureState::Running(_) if !st.processing_enabled => {
+            ("No effects", None, p.text_weak, p.raised)
+        }
+        CaptureState::Running(_) => ("Live", Some(p.meter.ok), p.meter.live_fg, p.meter.live_bg),
+    }
+}
+
+fn capture_explanation(st: &Status, muted: bool) -> Option<&'static str> {
+    if muted {
+        return Some("Choose On or No effects to resume microphone audio.");
+    }
+    match &st.capture {
+        CaptureState::Muted => Some("Choose On or No effects to resume microphone audio."),
+        CaptureState::Starting => Some("Waiting for the first audio from your microphone."),
+        CaptureState::Connecting(_) => Some("Levels will appear when the microphone connects."),
+        CaptureState::WaitingForDevice(Some(_)) => {
+            Some("Reconnect the microphone or choose another one below.")
+        }
+        CaptureState::WaitingForDevice(None) => Some("Connect a microphone to see levels."),
+        CaptureState::Error(_) => {
+            Some("Try reconnecting the microphone or choosing another one below.")
+        }
+        CaptureState::Running(_) => None,
+    }
+}
+
 /// Peak hold: jumps to a higher level, stays put for 1.5 s, then falls at
 /// the meter's decay rate.
 fn peak_hold(hold: (f32, Instant), level: f32, now: Instant, decay: f32) -> (f32, Instant) {
@@ -2398,5 +2496,133 @@ mod tests {
             "long plugin chip overflowed narrow width: {}",
             long_rect.width()
         );
+    }
+
+    #[test]
+    fn levels_card_states_and_width() {
+        let base = Status {
+            version: "0.10.0".into(),
+            capture: CaptureState::Running("Mic".into()),
+            input_device: None,
+            input_sample_rate: None,
+            devices: Vec::new(),
+            virtual_source_ready: true,
+            processing_enabled: true,
+            stop_on_close: false,
+            muted: false,
+            monitoring: false,
+            input_peak: 0.0,
+            output_peak: 0.0,
+            meters: Vec::new(),
+            effects: Vec::new(),
+            chain: Vec::new(),
+            active_profile: "Main".into(),
+            diagnostics: Default::default(),
+        };
+        let p = theme::palette(true);
+        let cases = [
+            ("live", base.clone(), false, "Live", true),
+            (
+                "bypass",
+                Status {
+                    processing_enabled: false,
+                    ..base.clone()
+                },
+                false,
+                "No effects",
+                false,
+            ),
+            ("clip_live", base.clone(), true, "Clip", false),
+            (
+                "clip_bypass",
+                Status {
+                    processing_enabled: false,
+                    ..base.clone()
+                },
+                true,
+                "Clip",
+                false,
+            ),
+            (
+                "muted_overrides_clip",
+                Status {
+                    muted: true,
+                    capture: CaptureState::Muted,
+                    ..base.clone()
+                },
+                true,
+                "Muted",
+                false,
+            ),
+            (
+                "waiting",
+                Status {
+                    capture: CaptureState::WaitingForDevice(None),
+                    ..base.clone()
+                },
+                false,
+                "Waiting",
+                false,
+            ),
+            (
+                "error",
+                Status {
+                    capture: CaptureState::Error("failed".into()),
+                    ..base.clone()
+                },
+                false,
+                "Error",
+                false,
+            ),
+        ];
+        for (name, st, clipping, expected_label, expects_dot) in cases {
+            let (label, dot, _, _) = levels_badge(&st, clipping, &p);
+            assert_eq!(label, expected_label, "case {name}");
+            assert_eq!(dot.is_some(), expects_dot, "case {name}");
+        }
+
+        let ctx = egui::Context::default();
+        theme::install(&ctx, ThemeChoice::Dark);
+        let (mut app, _rx) = App::for_test(base.clone());
+        let now = Instant::now();
+        app.levels = (0.2, 0.85);
+        app.holds = [(0.2, now), (0.85, now)];
+
+        for width in [746.0_f32, 426.0] {
+            let mut card_rect = egui::Rect::NOTHING;
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                ui.set_width(width);
+                card_rect = ui
+                    .vertical(|ui| {
+                        ui.set_width(width);
+                        app.levels_card(ui, &base);
+                    })
+                    .response
+                    .rect;
+            });
+            out.textures_delta.clear();
+            let texts: Vec<String> = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| match &clipped.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.job.text.clone()),
+                    _ => None,
+                })
+                .collect();
+            assert!(
+                card_rect.width() <= width + 0.5,
+                "levels card overflowed width {width}: {}",
+                card_rect.width()
+            );
+            assert!(
+                card_rect.height() <= 190.0,
+                "levels card grew too tall at width {width}: {}",
+                card_rect.height()
+            );
+            assert!(texts.iter().any(|t| t == "Levels"));
+            assert!(texts.iter().any(|t| t == "Clip"));
+            assert!(texts.iter().any(|t| t == "Input"));
+            assert!(texts.iter().any(|t| t == "Output"));
+        }
     }
 }
