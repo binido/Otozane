@@ -9,27 +9,30 @@ This guide covers installing Otozane from prebuilt releases, configuring login s
 | **Linux (`x86_64`)** | PipeWire `0.3.49+` with WirePlumber, glibc `2.36+` (Debian 12+ / Ubuntu 24.04+ / Fedora / openSUSE / Arch family). RNNoise is linked statically into release binaries; the Hush runtime and model ship under `/usr/lib/otozane/hush/`. |
 | **macOS (`arm64`)** | macOS 26 or later on Apple Silicon. RNNoise, ysfx (JSFX), the Hush runtime, and `Otozane.driver` ship inside `Otozane.app`. |
 
-## Linux installation
+## Automatic installer
 
-### Automatic installer
-
-Run the installer script to detect your distribution, download the latest release asset, verify its transfer checksum against `SHA256SUMS`, and install it:
+Run the installer script to detect your operating system and CPU, download the latest release asset, verify its transfer checksum against `SHA256SUMS`, and install it:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/binido/Otozane/main/scripts/install.sh | bash
 ```
 
-| Distribution | Package selected |
+| Platform | Package selected |
 | --- | --- |
+| macOS 26+ on Apple Silicon | `otozane-v<version>-macos-arm64.dmg` via `hdiutil` and `ditto` into `/Applications` |
 | Arch, CachyOS, Manjaro, EndeavourOS | `otozane-bin` built locally with `makepkg` from the release `PKGBUILD` |
 | Debian 12+, Ubuntu 24.04+, Mint, Pop!_OS | `otozane_<version>-1_amd64.deb` via `apt-get` |
 | Fedora, openSUSE | `otozane-<version>-1.x86_64.rpm` via `dnf` or `zypper` |
 | Other `x86_64` distributions | `otozane-v<version>-linux-x86_64.tar.gz` extracted into `~/.local` |
 
+On macOS, the script verifies the staged app with `codesign` before replacing an existing copy. Stop the service and quit Otozane before upgrading. If you cannot write to `/Applications`, append `-s -- --prefix "$HOME/Applications"` to the `bash` command. Continue with [first launch and permissions](#first-launch-and-permissions). The driver requires separate approval. The `--uninstall` flag is for Linux tarballs only.
+
 Optional installer environment variables:
 
 - `OTOZANE_VERSION=<X.Y.Z>` — install a specific release instead of `latest`.
-- `OTOZANE_FORMAT=tarball|deb|rpm|arch` — override automatic package-manager detection.
+- `OTOZANE_FORMAT=tarball|deb|rpm|arch` — override automatic package-manager detection on Linux.
+
+## Linux installation
 
 ### Manual package installation
 
@@ -82,9 +85,9 @@ Release DMGs (`otozane-v<version>-macos-arm64.dmg`) are ad-hoc signed and not no
 
 ### First launch and permissions
 
-1. Download `otozane-v<version>-macos-arm64.dmg` from [GitHub Releases](https://github.com/binido/Otozane/releases/latest) and drag **Otozane** into **Applications**.
+1. If installing manually, download `otozane-v<version>-macos-arm64.dmg` from [GitHub Releases](https://github.com/binido/Otozane/releases/latest) and drag **Otozane** into **Applications**.
    - Always launch **Otozane.app** from **Applications**, not from the mounted DMG or `Downloads`. macOS runs quarantined apps outside **Applications** from a read-only temporary path (App Translocation).
-2. Open **Otozane.app** once. Dismiss the Gatekeeper warning, then open **System Settings → Privacy & Security**, click **Open Anyway**, and confirm.
+2. Open **Otozane.app** once. If Gatekeeper blocks it, dismiss the warning, open **System Settings → Privacy & Security**, click **Open Anyway**, and confirm.
 3. On the **Overview** page, click **Start service** to start `otozaned`, and allow microphone access when macOS prompts. If you denied it earlier, enable Otozane in **System Settings → Privacy & Security → Microphone** and restart the audio service.
 4. Click **Install** next to *"Install Otozane Microphone to use it in other apps."* on **Overview** (or open **Settings → Audio → Virtual microphone** and click **Install**), then enter your administrator password.
    - Installing copies `Otozane.driver` into `/Library/Audio/Plug-Ins/HAL/Otozane.driver` and restarts `coreaudiod`, briefly pausing system audio.

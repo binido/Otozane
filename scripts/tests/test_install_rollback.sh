@@ -7,6 +7,19 @@ INSTALL_SH="$REPO_ROOT/scripts/install.sh"
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
+# Exercise both platforms regardless of the host running the test.
+mkdir "$tmp/bin"
+export PATH="$tmp/bin:$PATH"
+cat > "$tmp/bin/uname" <<'EOF'
+#!/bin/sh
+case "$1" in
+  -s) echo "${TEST_OS:-Linux}" ;;
+  -m) echo "${TEST_ARCH:-x86_64}" ;;
+  *) exec /usr/bin/uname "$@" ;;
+esac
+EOF
+chmod +x "$tmp/bin/uname"
+
 make_tarball_dir() {
   local dir="$1" version="$2" extra_lib="$3"
   mkdir -p \
@@ -76,9 +89,61 @@ assert_eq "$(cat "$prefix/lib/otozane/v2.marker")" "1.1.0" "rollback restored v2
 [[ ! -e "$prefix/lib/otozane/v3.marker" ]] || { echo "FAIL: v3 lib marker remained after rollback" >&2; exit 1; }
 assert_eq "$(cat "$prefix/share/licenses/otozane/LICENSE")" "MIT 1.1.0" "rollback restored v2 license"
 assert_eq "$(cat "$prefix/share/icons/hicolor/scalable/apps/otozane.svg")" "<svg>1.1.0</svg>" "rollback restored v2 icon"
-if find "$prefix" -maxdepth 1 -name '.otozane-install.*' | grep -q .; then
+if find "$prefix" -maxdepth 1 -name '.otozane-install.*' | grep . >/dev/null; then
   echo "FAIL: temporary install directory remained after rollback" >&2
   exit 1
 fi
 
 echo "PASS: scripts/install.sh clean install, upgrade, and mid-install rollback verified"
+
+# Simulate a macOS web install without mounting an image or touching /Applications.
+export TEST_OS=Darwin TEST_ARCH=arm64 OTOZANE_VERSION=1.2.3
+export fixture="$tmp/fixture"
+mkdir -p "$fixture/Otozane.app/Contents/MacOS"
+cp "$v1/usr/bin/otozane" "$fixture/Otozane.app/Contents/MacOS/"
+cat > "$tmp/bin/curl" <<'EOF'
+#!/bin/sh
+case "$2" in
+  */otozane-v1.2.3-macos-arm64.dmg) echo image > "${2##*/}" ;;
+  */SHA256SUMS)
+    if [ -f "$fixture/corrupt" ]; then echo invalid
+    else shasum -a 256 otozane-*.dmg
+    fi ;;
+  *) exit 1 ;;
+esac
+EOF
+cat > "$tmp/bin/hdiutil" <<'EOF'
+#!/bin/sh
+case "$1" in
+  attach) cp -R "$fixture" "$6" ;;
+  detach) touch "$fixture/detached" ;;
+  *) exit 1 ;;
+esac
+EOF
+printf '#!/bin/sh\necho 26.0\n' > "$tmp/bin/sw_vers"
+cat > "$tmp/bin/ditto" <<'EOF'
+#!/bin/sh
+cp -R "$1" "$2"
+EOF
+cat > "$tmp/bin/codesign" <<'EOF'
+#!/bin/sh
+test -x "$3/Contents/MacOS/otozane"
+EOF
+chmod +x "$tmp/bin/"*
+
+apps="$tmp/Test Apps"
+bash -s -- --prefix "$apps" < "$INSTALL_SH"
+[[ -f "$fixture/detached" ]]
+app="$apps/Otozane.app/Contents/MacOS/otozane"
+assert_eq "$("$app")" "otozane-1.0.0" "macOS app installed"
+
+rm "$fixture/detached"
+touch "$fixture/corrupt"
+if bash "$INSTALL_SH" --prefix "$apps" 2>"$tmp/error"; then
+  echo "FAIL: accepted invalid checksum" >&2
+  exit 1
+fi
+grep -q 'checksum mismatch' "$tmp/error"
+[[ ! -e "$fixture/detached" ]]
+assert_eq "$("$app")" "otozane-1.0.0" "bad download preserved existing app"
+echo "PASS: macOS package selection, install, eject, and checksum rejection"

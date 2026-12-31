@@ -32,13 +32,15 @@ Otozane processes microphone input in a background service (`otozaned`) and publ
 
 ## Install
 
-### Linux (`x86_64`)
-
-Run the installer to fetch and verify the matching package for your distribution from the latest [GitHub release](https://github.com/binido/Otozane/releases/latest):
+Run the same command on Linux and macOS to download and verify the matching package from the latest [GitHub release](https://github.com/binido/Otozane/releases/latest):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/binido/Otozane/main/scripts/install.sh | bash
 ```
+
+On Apple Silicon with macOS 26+, the installer copies **Otozane.app** into **Applications**. Continue with [first launch and permissions](docs/installation.md#first-launch-and-permissions).
+
+### Linux (`x86_64`)
 
 Supported packages: Arch family (`otozane-bin` via `makepkg`), Debian 12+ / Ubuntu 24.04+ (`.deb`), Fedora / openSUSE (`.rpm`), or a user tarball into `~/.local`.
 
@@ -77,8 +79,8 @@ sudo dnf install ./otozane-<version>-1.x86_64.rpm
 
 ### macOS (Apple Silicon, macOS 26+)
 
-1. Download `otozane-v<version>-macos-arm64.dmg` from the [latest release](https://github.com/binido/Otozane/releases/latest) and drag **Otozane** into **Applications**.
-2. Open **Otozane** from **Applications**. Because the release DMG is ad-hoc signed and not notarized, approve it once in **System Settings → Privacy & Security → Open Anyway**.
+1. If installing manually, download `otozane-v<version>-macos-arm64.dmg` from the [latest release](https://github.com/binido/Otozane/releases/latest) and drag **Otozane** into **Applications**.
+2. Open **Otozane** from **Applications**. If macOS blocks the ad-hoc signed app, approve it in **System Settings → Privacy & Security → Open Anyway**.
 3. Click **Start service** on **Overview** and grant microphone access when prompted.
 4. Click **Install** for **Otozane Microphone** (requires administrator approval and briefly restarts `coreaudiod`), then select **Otozane Microphone** in your recording app.
 

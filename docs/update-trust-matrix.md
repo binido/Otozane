@@ -20,7 +20,7 @@ This specification defines the implemented 1.0 update trust policy (resolving [#
 | [`crates/otozane-ui/src/update_backend.rs`](../crates/otozane-ui/src/update_backend.rs) | Connects release checks to platform hints; always returns `Action::ReleasePage { hint }` and fails closed on `stage`/`apply`/`restart`. |
 | [`crates/otozane-ui/src/update_macos.rs`](../crates/otozane-ui/src/update_macos.rs) | Detects writable `Otozane.app` outside `/AppTranslocation/`, checks `arm64` asset name, compares bundled vs. installed HAL driver bytes (`driver_state()`), and fails closed on `stage()`/`Staged::restart()`. |
 | [`crates/otozane-ui/src/update_linux.rs`](../crates/otozane-ui/src/update_linux.rs) | Detects `Arch`, `Deb`, `Rpm`, `User { prefix }`, or `Unknown`, returning channel-specific manual upgrade commands; fails closed on `install()`/`restart()`. |
-| [`scripts/install.sh`](../scripts/install.sh) | CLI installer checking `SHA256SUMS` (transfer integrity) before invoking `makepkg`, `apt-get`, `dnf`/`zypper`, or staged tarball swap with automatic rollback on failure. |
+| [`scripts/install.sh`](../scripts/install.sh) | CLI installer checking `SHA256SUMS` (transfer integrity) before invoking `makepkg`, `apt-get`, `dnf`/`zypper`, or staging a Linux tarball or macOS app with automatic rollback on failure. |
 
 ## Per-channel trust matrix (1.0)
 

@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Installs Otozane.
 #
-# From the web, picks the package for this distribution from the latest GitHub release:
+# From the web, picks the package for this system from the latest GitHub release:
 #   curl -fsSL https://raw.githubusercontent.com/binido/Otozane/main/scripts/install.sh | bash
-#   Arch family: builds otozane-bin with makepkg. Debian/Ubuntu: .deb. Fedora/openSUSE: .rpm.
-#   Anything else: the release tarball into ~/.local.
+#   macOS 26+ on Apple Silicon: installs Otozane.app into /Applications.
+#   Linux x86_64: Arch family: builds otozane-bin with makepkg. Debian/Ubuntu: .deb. Fedora/openSUSE: .rpm.
+#   Other Linux distributions: the release tarball into ~/.local.
 # From an unpacked release tarball, copies its files into a prefix:
 #   ./install.sh [--prefix DIR]   (default prefix ~/.local)
 # Removes a tarball install (not a package): install.sh --uninstall [--prefix DIR],
@@ -18,18 +19,18 @@ here=""
 
 fail() { echo "otozane install: $*" >&2; exit 1; }
 
+stage_app() (
+  local image="$1" stage="$2" mount="$tmp/volume"
+  hdiutil attach -quiet -readonly -nobrowse -mountpoint "$mount" "$image"
+  trap 'hdiutil detach -quiet "$mount" || echo "Could not eject $mount" >&2' EXIT
+  ditto "$mount/Otozane.app" "$stage/Otozane.app"
+  codesign --verify --strict "$stage/Otozane.app"
+)
+
 install_files() (
   set -euo pipefail
   local src="$1" prefix="$2" apps icons work stage backup idx rel dst bak
-  local -a items=(
-    "bin/otozane"
-    "bin/otozaned"
-    "lib/otozane"
-    "share/icons/hicolor/scalable/apps/otozane.svg"
-    "share/applications/otozane.desktop"
-    "share/licenses/otozane"
-    "share/doc/otozane"
-  )
+  local -a items
   local -a placed=()
   local -a bak_dst=()
   local -a bak_src=()
@@ -40,6 +41,7 @@ install_files() (
   stage="$work/stage"
   backup="$work/backup"
 
+  # shellcheck disable=SC2329 # Invoked by the EXIT trap.
   rollback_and_cleanup() {
     local rc=$?
     local i rollback_failed=0
@@ -64,23 +66,38 @@ install_files() (
   }
   trap rollback_and_cleanup EXIT
 
-  mkdir -p \
-    "$stage/bin" \
-    "$stage/lib" \
-    "$stage/share/icons/hicolor/scalable/apps" \
-    "$stage/share/applications" \
-    "$stage/share/licenses" \
-    "$stage/share/doc"
+  if [[ "$os" == Darwin ]]; then
+    items=(Otozane.app)
+    mkdir -p "$stage"
+    stage_app "$src" "$stage"
+  else
+    items=(
+      "bin/otozane"
+      "bin/otozaned"
+      "lib/otozane"
+      "share/icons/hicolor/scalable/apps/otozane.svg"
+      "share/applications/otozane.desktop"
+      "share/licenses/otozane"
+      "share/doc/otozane"
+    )
+    mkdir -p \
+      "$stage/bin" \
+      "$stage/lib" \
+      "$stage/share/icons/hicolor/scalable/apps" \
+      "$stage/share/applications" \
+      "$stage/share/licenses" \
+      "$stage/share/doc"
 
-  install -m755 "$src/usr/bin/otozane" "$stage/bin/otozane"
-  install -m755 "$src/usr/bin/otozaned" "$stage/bin/otozaned"
-  cp -a "$src/usr/lib/otozane" "$stage/lib/otozane"
-  install -m644 "$src/usr/share/icons/hicolor/scalable/apps/otozane.svg" "$stage/share/icons/hicolor/scalable/apps/otozane.svg"
-  # Absolute Exec, so the menu entry works even when the prefix is not in PATH.
-  sed "s|^Exec=.*|Exec=$prefix/bin/otozane|" "$src/usr/share/applications/otozane.desktop" > "$stage/share/applications/otozane.desktop"
-  chmod 644 "$stage/share/applications/otozane.desktop"
-  cp -a "$src/usr/share/licenses/otozane" "$stage/share/licenses/otozane"
-  cp -a "$src/usr/share/doc/otozane" "$stage/share/doc/otozane"
+    install -m755 "$src/usr/bin/otozane" "$stage/bin/otozane"
+    install -m755 "$src/usr/bin/otozaned" "$stage/bin/otozaned"
+    cp -a "$src/usr/lib/otozane" "$stage/lib/otozane"
+    install -m644 "$src/usr/share/icons/hicolor/scalable/apps/otozane.svg" "$stage/share/icons/hicolor/scalable/apps/otozane.svg"
+    # Absolute Exec, so the menu entry works even when the prefix is not in PATH.
+    sed "s|^Exec=.*|Exec=$prefix/bin/otozane|" "$src/usr/share/applications/otozane.desktop" > "$stage/share/applications/otozane.desktop"
+    chmod 644 "$stage/share/applications/otozane.desktop"
+    cp -a "$src/usr/share/licenses/otozane" "$stage/share/licenses/otozane"
+    cp -a "$src/usr/share/doc/otozane" "$stage/share/doc/otozane"
+  fi
 
   idx=0
   for rel in "${items[@]}"; do
@@ -99,6 +116,11 @@ install_files() (
   done
 
   committed=1
+  if [[ "$os" == Darwin ]]; then
+    echo "Installed $prefix/Otozane.app. Open it and start the service on Overview."
+    echo "Allow microphone access and click Install for Otozane Microphone."
+    exit 0
+  fi
   apps="$prefix/share/applications"
   icons="$prefix/share/icons/hicolor"
   command -v update-desktop-database >/dev/null && update-desktop-database "$apps" >/dev/null 2>&1 || true
@@ -117,7 +139,30 @@ uninstall_files() {
   echo "Removed Otozane from $prefix. Settings in ~/.config/otozane are kept."
 }
 
-prefix="$HOME/.local" action=install
+os="$(uname -s)"
+arch="$(uname -m)"
+format="${OTOZANE_FORMAT:-}"
+case "$os" in
+  Darwin)
+    [[ "$arch" == arm64 ]] || fail "macOS requires Apple Silicon and a native terminal"
+    macos="$(sw_vers -productVersion)"
+    [[ "${macos%%.*}" -ge 26 ]] || fail "macOS 26 or later is required"
+    [[ -z "$format" || "$format" == dmg ]] || fail "macOS only supports dmg"
+    format=dmg
+    prefix=/Applications
+    ;;
+  Linux)
+    case "$arch" in
+      x86_64|amd64) arch=x86_64 deb_arch=amd64 ;;
+      *) fail "unsupported Linux CPU architecture: $arch" ;;
+    esac
+    [[ "$format" != dmg ]] || fail "dmg requires macOS"
+    prefix="$HOME/.local"
+    ;;
+  *) fail "unsupported operating system: $os" ;;
+esac
+
+action=install
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --prefix) prefix="${2:?--prefix needs a value}"; shift 2 ;;
@@ -125,21 +170,29 @@ while [[ $# -gt 0 ]]; do
     *) fail "unknown argument: $1" ;;
   esac
 done
-[[ "$action" == install ]] || { uninstall_files "$prefix"; exit 0; }
+[[ "$prefix" == /* ]] || prefix="$PWD/$prefix"
+if [[ "$action" == uninstall ]]; then
+  [[ "$os" == Linux ]] || fail "remove the driver in Settings first, then move Otozane.app to Trash"
+  uninstall_files "$prefix"
+  exit 0
+fi
+if [[ "$os" == Darwin ]]; then
+  [[ -w "$prefix" || ! -d "$prefix" ]] || fail "no write access to $prefix; use --prefix ~/Applications"
+  if [[ -e "$prefix/Otozane.app" || -L "$prefix/Otozane.app" ]]; then
+    [[ ! -L "$prefix/Otozane.app" && -x "$prefix/Otozane.app/Contents/MacOS/otozane" ]] ||
+      fail "refusing to replace an unexpected item at $prefix/Otozane.app"
+  fi
+fi
 
 # Running from an unpacked tarball.
 if [[ -n "$here" && -x "$here/usr/bin/otozaned" ]]; then
+  [[ "$os" == Linux ]] || fail "this tarball is for Linux"
   install_files "$here" "$prefix"
   exit 0
 fi
 
 # Running from the web.
 command -v curl >/dev/null || fail "curl is required"
-case "$(uname -m)" in
-  x86_64|amd64) arch=x86_64 deb_arch=amd64 ;;
-  *) fail "unsupported CPU architecture: $(uname -m)" ;;
-esac
-
 version="${OTOZANE_VERSION:-}"
 if [[ -z "$version" ]]; then
   latest="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$REPO/releases/latest")"
@@ -154,13 +207,18 @@ cd "$tmp"
 
 fetch() {
   curl -fsSLO "$base/$1"
-  curl -fsSL "$base/SHA256SUMS" | grep " $1\$" | sha256sum -c --quiet - || fail "checksum mismatch for $1"
+  local actual
+  if [[ "$os" == Darwin ]]; then
+    actual="$(shasum -a 256 "$1")"
+  else
+    actual="$(sha256sum "$1")"
+  fi
+  curl -fsSL "$base/SHA256SUMS" | grep -Fx "$actual" >/dev/null || fail "checksum mismatch for $1"
 }
 
 sudo=""
 [[ "$(id -u)" -eq 0 ]] || sudo=sudo
 
-format="${OTOZANE_FORMAT:-}"
 if [[ -z "$format" ]]; then
   if command -v pacman >/dev/null && command -v makepkg >/dev/null; then format=arch
   elif command -v apt-get >/dev/null; then format=deb
@@ -171,6 +229,11 @@ fi
 
 echo "Installing Otozane $version ($format, $arch)"
 case "$format" in
+  dmg)
+    f="otozane-v${version}-macos-arm64.dmg"
+    fetch "$f"
+    install_files "$tmp/$f" "$prefix"
+    ;;
   arch)
     [[ "$(id -u)" -ne 0 ]] || fail "makepkg does not run as root, run this as a regular user"
     fetch PKGBUILD
