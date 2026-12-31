@@ -168,18 +168,20 @@ def handle_release(args, state):
     if subcmd == "create":
         tag = rest[0]
         draft = "--draft" in rest
+        title = rest[rest.index("--title") + 1] if "--title" in rest else ""
         notes_file = Path(rest[rest.index("--notes-file") + 1])
         release_id = state["next_release_id"]
         state["next_release_id"] += 1
         rel = {
             "id": release_id,
             "tag_name": tag,
+            "name": title,
             "draft": draft,
             "body": notes_file.read_text(encoding="utf-8"),
             "assets": [],
         }
         state["releases"].append(rel)
-        record(state, "create_release", tag=tag, draft=draft)
+        record(state, "create_release", tag=tag, name=title, draft=draft)
         save_state(state)
         return 0
 
@@ -367,6 +369,7 @@ class PublishReleaseTests(unittest.TestCase):
             self.assertEqual(len(state["releases"]), 1)
             rel = state["releases"][0]
             self.assertFalse(rel["draft"])
+            self.assertEqual(rel["name"], env.tag)
             self.assertEqual(len(rel["assets"]), 6)
 
             call_kinds = [c["kind"] for c in state["calls"]]
@@ -521,6 +524,7 @@ class PublishReleaseTests(unittest.TestCase):
             final = env.read_state()
             rel = final["releases"][0]
             self.assertFalse(rel["draft"])
+            self.assertEqual(rel["name"], env.tag)
             self.assertEqual(rel["body"], env.notes.read_text(encoding="utf-8"))
             self.assertEqual(len(rel["assets"]), 6)
             self.assertNotIn("unexpected.txt", [a["name"] for a in rel["assets"]])
@@ -628,6 +632,7 @@ class PublishReleaseTests(unittest.TestCase):
                 {
                     "id": 77,
                     "tag_name": env.tag,
+                    "name": env.tag,
                     "draft": True,
                     "body": env.notes.read_text(encoding="utf-8"),
                     "assets": [
@@ -671,6 +676,7 @@ class PublishReleaseTests(unittest.TestCase):
                 {
                     "id": 78,
                     "tag_name": env.tag,
+                    "name": env.tag,
                     "draft": True,
                     "body": env.notes.read_text(encoding="utf-8"),
                     "assets": [],
