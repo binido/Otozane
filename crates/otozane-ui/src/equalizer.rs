@@ -43,6 +43,24 @@ fn has_gain(b: &[f32]) -> bool {
     matches!(b[0].round() as i32, 1..=3)
 }
 
+fn new_band_frequency(active: &[usize], bands: &[[f32; 4]]) -> f32 {
+    if active.is_empty() {
+        return 1000.0;
+    }
+    (0..=32)
+        .map(|k| 20.0 * 1000f32.powf(k as f32 / 32.0))
+        .max_by(|a, b| {
+            let distance = |f: f32| {
+                active
+                    .iter()
+                    .map(|&j| (bands[j][1] / f).ln().abs())
+                    .fold(f32::INFINITY, f32::min)
+            };
+            distance(*a).total_cmp(&distance(*b))
+        })
+        .expect("the frequency grid is nonempty")
+}
+
 pub fn editor(
     app: &App,
     ui: &mut Ui,
@@ -197,18 +215,7 @@ pub fn editor(
             .add_enabled(empty.is_some(), egui::Button::new("+ Band"))
             .clicked()
         {
-            let hz = (0..=32)
-                .map(|k| 20.0 * 1000f32.powf(k as f32 / 32.0))
-                .max_by(|a, b| {
-                    let distance = |f: f32| {
-                        active
-                            .iter()
-                            .map(|&j| (bands[j][1] / f).ln().abs())
-                            .fold(f32::INFINITY, f32::min)
-                    };
-                    distance(*a).total_cmp(&distance(*b))
-                })
-                .unwrap_or(1000.0);
+            let hz = new_band_frequency(&active, bands);
             add = Some((hz.round(), 0.0));
         }
     });
@@ -339,5 +346,13 @@ fn draw(ui: &Ui, outer: Rect, plot: &Plot, view: &View, bands: &[[f32; 4]], bins
             egui::FontId::proportional(12.0),
             Color32::BLACK,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn first_band_starts_at_one_khz() {
+        assert_eq!(super::new_band_frequency(&[], &[]), 1000.0);
     }
 }

@@ -269,6 +269,8 @@ fn run(rx: Receiver<Command>, state: Arc<Mutex<State>>, ctx: egui::Context, star
                 let mut s = state.lock().unwrap();
                 s.connection = Connection::Disconnected(err.to_string());
                 s.status = None;
+                s.spectra.clear();
+                s.spectrum_requests.clear();
             }
             Err(e) => state.lock().unwrap().connection = Connection::Disconnected(e.to_string()),
         }
@@ -383,6 +385,7 @@ fn session(
                 let response = client.request(&Request::Spectrum { id })?;
                 if matches!(response, Response::Error { .. }) {
                     // Older services do not implement spectrum requests.
+                    state.lock().unwrap().spectra.clear();
                     supports_spectrum = false;
                     break;
                 }
