@@ -1226,15 +1226,8 @@ impl App {
             } else {
                 "Otozane Microphone is not installed."
             };
-            ui.label(sub);
-            ui.label(
-                egui::RichText::new(
-                    "Changes require administrator access and restart system audio.",
-                )
-                .small()
-                .weak(),
-            );
-            ui.horizontal_wrapped(|ui| {
+            let warning = "Changes require administrator access and restart system audio.";
+            row(ui, sub, Some(warning), |ui| {
                 if installed
                     && ui
                         .add_enabled(!busy, widgets::danger(ui, "Remove"))
