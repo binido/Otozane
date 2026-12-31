@@ -288,12 +288,14 @@ class GhClient:
                 self.repo,
                 "--draft",
                 "--verify-tag",
+                "--title",
+                tag,
                 "--notes-file",
                 str(notes_file),
             ]
         )
 
-    def update_release_notes(self, release_id: int, notes_file: Path) -> None:
+    def update_release_metadata(self, release_id: int, title: str, notes_file: Path) -> None:
         self._run_text(
             [
                 "api",
@@ -302,6 +304,8 @@ class GhClient:
                 f"repos/{self.repo}/releases/{release_id}",
                 "-F",
                 "draft=true",
+                "-f",
+                f"name={title}",
                 "-F",
                 f"body=@{notes_file}",
             ]
@@ -535,13 +539,14 @@ def publish_release(
         print(f"Reusing existing draft release {tag} (id={release.get('id')}).")
         remote_body = (release.get("body") or "").replace("\r\n", "\n").strip()
         expected_body = notes_text.replace("\r\n", "\n").strip()
-        if remote_body != expected_body:
+        remote_title = release.get("name") or ""
+        if remote_body != expected_body or remote_title != tag:
             if dry_run:
-                print(f"[dry-run] Would update release notes on draft {tag}.")
+                print(f"[dry-run] Would update release metadata on draft {tag}.")
             else:
-                ensure_still_draft(client, tag, int(release["id"]), "update release notes")
-                print(f"Updating release notes on draft {tag}...")
-                client.update_release_notes(int(release["id"]), notes_file)
+                ensure_still_draft(client, tag, int(release["id"]), "update release metadata")
+                print(f"Updating release metadata on draft {tag}...")
+                client.update_release_metadata(int(release["id"]), tag, notes_file)
 
     draft_id = int(release["id"])
     raw_assets = release.get("assets") or []
