@@ -125,6 +125,15 @@ pub fn page(app: &mut App, ui: &mut Ui) {
     let mut action = None;
     let n = app.chain.len();
     for i in 0..n {
+        let (gap, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
+        if i > 0 {
+            ui.painter().vline(
+                gap.left() + 22.0,
+                gap.y_range().expand(4.0),
+                Stroke::new(2.0, p.border),
+            );
+        }
         let id = app.chain[i].id;
         let kind = app.chain[i].kind;
         let on = app.chain[i].enabled;
@@ -283,14 +292,6 @@ pub fn page(app: &mut App, ui: &mut Ui) {
             let y = resp.rect.top() - 6.0;
             ui.painter()
                 .hline(resp.rect.x_range(), y, Stroke::new(3.0, p.accent_bg));
-        }
-        // Connector to the next effect: the signal flows down.
-        if i + 1 < n {
-            let (rect, _) = ui
-                .allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
-            let x = resp.rect.left() + 22.0;
-            ui.painter()
-                .vline(x, rect.y_range().expand(4.0), Stroke::new(2.0, p.border));
         }
     }
     if let Some(a) = action {
