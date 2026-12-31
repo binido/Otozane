@@ -125,6 +125,15 @@ pub fn page(app: &mut App, ui: &mut Ui) {
     let mut action = None;
     let n = app.chain.len();
     for i in 0..n {
+        let (gap, _) =
+            ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
+        if i > 0 {
+            ui.painter().vline(
+                gap.left() + 22.0,
+                gap.y_range().expand(4.0),
+                Stroke::new(2.0, p.border),
+            );
+        }
         let id = app.chain[i].id;
         let kind = app.chain[i].kind;
         let on = app.chain[i].enabled;
@@ -284,14 +293,6 @@ pub fn page(app: &mut App, ui: &mut Ui) {
             ui.painter()
                 .hline(resp.rect.x_range(), y, Stroke::new(3.0, p.accent_bg));
         }
-        // Connector to the next effect: the signal flows down.
-        if i + 1 < n {
-            let (rect, _) = ui
-                .allocate_exact_size(egui::vec2(ui.available_width(), 14.0), egui::Sense::hover());
-            let x = resp.rect.left() + 22.0;
-            ui.painter()
-                .vline(x, rect.y_range().expand(4.0), Stroke::new(2.0, p.border));
-        }
     }
     if let Some(a) = action {
         app_action(app, a);
@@ -409,6 +410,7 @@ fn browser(app: &mut App, ui: &mut Ui) -> Option<Action> {
     // The page itself scrolls, so measure the remaining visible space.
     let results_height = (ui.clip_rect().bottom() - ui.next_widget_position().y - 8.0).max(120.0);
     egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .id_salt("plugin-browser-results")
         .max_height(results_height)
         .auto_shrink([false, false])
@@ -535,6 +537,7 @@ fn plugin_params(app: &mut App, ui: &mut Ui, i: usize, info: &EffectInfo) {
     }
     let mut changes = Vec::new();
     egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .id_salt(("plugin-params", id))
         .max_height(360.0)
         .show(ui, |ui| {
@@ -639,6 +642,7 @@ fn eq_editor(ui: &mut Ui, id: u64, values: &[f32], changes: &mut Vec<(&'static s
     // The grid scrolls sideways when the card cannot fit the minimum slider widths.
     let slider_w = ((ui.available_width() - TYPE_WIDTH - 304.0) / 3.0).clamp(60.0, 110.0);
     egui::ScrollArea::horizontal()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .id_salt(("eq-scroll", id))
         .show(ui, |ui| {
             egui::Grid::new(("eq", id))

@@ -574,9 +574,7 @@ impl App {
         };
         ui.scope(|ui| {
             let p = theme::current(ui.ctx());
-            // Reserve room beside right-aligned controls for the floating scrollbar.
-            ui.set_width(ui.available_width() - 14.0);
-            ui.spacing_mut().item_spacing.y = 6.0;
+            ui.spacing_mut().item_spacing.y = 8.0;
             ui.heading("Overview");
             ui.add_space(10.0);
             let from = client::Mode::of(&st);
@@ -611,24 +609,10 @@ impl App {
                 CaptureState::Error(_) => {
                     Some("Try reconnecting the microphone or choosing another one below.")
                 }
-                CaptureState::Running(_) if widgets::meter_pos(self.holds[0].0) == 0.0 => {
-                    Some("Speak into the microphone to check the input level.")
-                }
-                CaptureState::Running(_)
-                    if st.virtual_source_ready && widgets::meter_pos(self.holds[1].0) == 0.0 =>
-                {
-                    Some("The output level is below the meter’s range.")
-                }
                 CaptureState::Running(_) => None,
             };
             if let Some(explanation) = explanation {
                 ui.label(RichText::new(explanation).weak());
-            } else {
-                // Reserve the hint's line while the meters receive audio.
-                ui.allocate_space(egui::vec2(
-                    0.0,
-                    ui.text_style_height(&egui::TextStyle::Body),
-                ));
             }
             if !st.virtual_source_ready {
                 let text = if cfg!(target_os = "macos") {
@@ -653,6 +637,7 @@ impl App {
 
             section(ui, "Input");
             ui.scope(|ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
                 self.device_row(ui, &st);
                 widgets::divider(ui);
                 let profiles = self.profiles.clone();
@@ -1151,8 +1136,6 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
-        // Leave room for the floating scrollbar beside the right-aligned controls.
-        ui.set_width(ui.available_width() - 14.0);
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.heading("Settings");
         let status = self.status.clone();
@@ -1239,15 +1222,8 @@ impl App {
             } else {
                 "Otozane Microphone is not installed."
             };
-            ui.label(sub);
-            ui.label(
-                egui::RichText::new(
-                    "Changes require administrator access and restart system audio.",
-                )
-                .small()
-                .weak(),
-            );
-            ui.horizontal_wrapped(|ui| {
+            let warning = "Changes require administrator access and restart system audio.";
+            row(ui, sub, Some(warning), |ui| {
                 if installed
                     && ui
                         .add_enabled(!busy, widgets::danger(ui, "Remove"))
@@ -1543,6 +1519,7 @@ impl App {
         if !release.notes.trim().is_empty() {
             ui.add_space(4.0);
             egui::ScrollArea::vertical()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .id_salt("release_notes")
                 .max_height(160.0)
                 .auto_shrink([false, true])
@@ -1812,6 +1789,7 @@ impl eframe::App for App {
             }))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         let width = ui.available_width().min(760.0);
