@@ -574,8 +574,6 @@ impl App {
         };
         ui.scope(|ui| {
             let p = theme::current(ui.ctx());
-            // Reserve room beside right-aligned controls for the floating scrollbar.
-            ui.set_width(ui.available_width() - 14.0);
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.heading("Overview");
             ui.add_space(10.0);
@@ -1138,8 +1136,6 @@ impl App {
     }
 
     fn settings_page(&mut self, ui: &mut Ui) {
-        // Leave room for the floating scrollbar beside the right-aligned controls.
-        ui.set_width(ui.available_width() - 14.0);
         ui.spacing_mut().item_spacing.y = 6.0;
         ui.heading("Settings");
         let status = self.status.clone();
@@ -1523,6 +1519,7 @@ impl App {
         if !release.notes.trim().is_empty() {
             ui.add_space(4.0);
             egui::ScrollArea::vertical()
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                 .id_salt("release_notes")
                 .max_height(160.0)
                 .auto_shrink([false, true])
@@ -1792,6 +1789,7 @@ impl eframe::App for App {
             }))
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
+                    .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
                     .auto_shrink(false)
                     .show(ui, |ui| {
                         let width = ui.available_width().min(760.0);

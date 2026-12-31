@@ -211,6 +211,9 @@ fn style(dark: bool) -> Style {
     s.spacing.slider_width = 220.0;
     s.spacing.menu_margin = Margin::same(8);
     s.spacing.combo_height = 300.0;
+    // ComboBox creates its own scroll area without a visibility setting.
+    s.spacing.scroll.bar_width = 0.0;
+    s.spacing.scroll.floating_width = 0.0;
     use egui::{FontId, TextStyle};
     s.text_styles = [
         (TextStyle::Small, FontId::proportional(12.0)),

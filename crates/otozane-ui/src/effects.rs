@@ -410,6 +410,7 @@ fn browser(app: &mut App, ui: &mut Ui) -> Option<Action> {
     // The page itself scrolls, so measure the remaining visible space.
     let results_height = (ui.clip_rect().bottom() - ui.next_widget_position().y - 8.0).max(120.0);
     egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .id_salt("plugin-browser-results")
         .max_height(results_height)
         .auto_shrink([false, false])
@@ -536,6 +537,7 @@ fn plugin_params(app: &mut App, ui: &mut Ui, i: usize, info: &EffectInfo) {
     }
     let mut changes = Vec::new();
     egui::ScrollArea::vertical()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .id_salt(("plugin-params", id))
         .max_height(360.0)
         .show(ui, |ui| {
@@ -640,6 +642,7 @@ fn eq_editor(ui: &mut Ui, id: u64, values: &[f32], changes: &mut Vec<(&'static s
     // The grid scrolls sideways when the card cannot fit the minimum slider widths.
     let slider_w = ((ui.available_width() - TYPE_WIDTH - 304.0) / 3.0).clamp(60.0, 110.0);
     egui::ScrollArea::horizontal()
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
         .id_salt(("eq-scroll", id))
         .show(ui, |ui| {
             egui::Grid::new(("eq", id))
