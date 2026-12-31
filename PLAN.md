@@ -1,6 +1,6 @@
 # Otozane Roadmap
 
-Current release: **`v0.10.0`**. This document tracks the remaining qualification work for **1.0.0** and items intentionally deferred past 1.0. For shipped history, see [CHANGELOG.md](CHANGELOG.md).
+Current release: **`v0.11.0`**. This document tracks the remaining qualification work for **1.0.0** and items intentionally deferred past 1.0. For shipped history, see [CHANGELOG.md](CHANGELOG.md).
 
 ## Roadmap to 1.0.0
 

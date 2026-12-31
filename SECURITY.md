@@ -6,8 +6,8 @@ Security fixes apply to the latest released version on `main`. Older releases do
 
 | Version | Supported |
 | --- | --- |
-| Latest release (`0.10.x`) | Yes |
-| Earlier releases (`< 0.10.0`) | No |
+| Latest release (`0.11.x`) | Yes |
+| Earlier releases (`< 0.11.0`) | No |
 
 ## Reporting a vulnerability
 
