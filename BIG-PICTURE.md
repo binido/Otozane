@@ -1,7 +1,7 @@
 # Otozane big picture
 
 <!-- open-steps:begin -->
-_Git activity measured 2026-12-31. Stage dates show when the product status was verified._
+_Git activity measured 2027-01-01. Stage dates show when the product status was verified._
 
 ## What this is
 
@@ -19,12 +19,12 @@ macOS LV2 effects, and the macOS 44.1 kHz input converter fix, following `v0.7.0
 on 2026-12-12 (macOS VST3 and cross-platform CLAP plugins). [CHANGELOG.md](CHANGELOG.md)
 Rows group files that serve the same purpose and have the same Git measurements.
 
-The project is 49 days old. The first parts can reach six months of inactivity on 2027-05-10.
+The project is 50 days old. The first parts can reach six months of inactivity on 2027-05-10.
 
 | Project area | What it does | Stage | Last worked on | Signal |
 | --- | --- | --- | --- | --- |
 | Audio processing and controls | Microphone capture, effects, profiles, plugins (VST3, CLAP, LV2, LADSPA, JSFX, and macOS AU; macOS VST3 and CLAP shipped in `v0.7.0`, AU and LV2 in `v0.8.0`), the background service, and the settings window. JSFX requires a build with ysfx. [crates/](crates/) | Interactive [16-band EQ](docs/effects.md#equalizer-equalizer) and live spectra tested locally with synthetic audio (31 Dec) | 2026-12-31 | `active` |
-| Research and contracts | Hush measurements, the 1.0 plugin host contract, and screenshots of the interface. [docs/](docs/) | live (4 Dec) | 2026-12-31 | `active` |
+| Research and contracts | Hush measurements, the 1.0 plugin host contract, and screenshots of the interface. [docs/](docs/) | Light and dark screenshots refreshed (1 Jan) | 2027-01-01 | `active` |
 | Installation | Files for Linux packages, the macOS app, and the macOS virtual microphone driver. [packaging/](packaging/) | live (25 Nov) | 2026-12-19 | `active` |
 | Build and checks | Shared [Linux and macOS installer](scripts/install.sh), scripts to build packages, fixture bundles, and audio/profile checks on Linux and macOS, plus cross-platform PR CI. [scripts/](scripts/) | Universal installer tested locally (31 Dec) | 2026-12-31 | `active` |
 | Build inputs | Workspace members, pinned Rust toolchain, and locked dependency versions. [Cargo.toml](Cargo.toml), [Cargo.lock](Cargo.lock), [rust-toolchain.toml](rust-toolchain.toml) | live (4 Dec) | 2026-12-31 | `active` |

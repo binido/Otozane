@@ -124,7 +124,7 @@ See [Installation and updates](docs/installation.md) for full macOS driver manag
     <td width="33%" valign="top">
       <picture>
         <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-dark.png">
-        <img src="docs/screenshots/settings-light.png" width="100%" alt="Settings page showing microphone selection, channel format, startup and closing toggles, theme, update checks, and diagnostics">
+        <img src="docs/screenshots/settings-light.png" width="100%" alt="Settings page showing microphone selection, channel format, input sample rate, startup and closing toggles, theme, and update checks">
       </picture>
       <strong>Settings</strong><br>
       Audio routing, startup behavior, theme, update checks, and live diagnostics.
